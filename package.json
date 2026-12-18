@@ -1,6 +1,6 @@
 {
   "name": "dpdm",
-  "version": "4.3.0",
+  "version": "5.0.0-rc.0",
   "description": "Analyze circular dependencies in your JavaScript/TypeScript projects.",
   "keywords": [
     "circular",
