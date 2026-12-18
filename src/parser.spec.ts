@@ -158,6 +158,29 @@ describe('parser', () => {
     );
   });
 
+  it('should resolve inherited paths without baseUrl from their defining config', async () => {
+    await withProject(
+      {
+        'tsconfig.json': JSON.stringify({ extends: './config/base.json' }),
+        'config/base.json': JSON.stringify({
+          compilerOptions: {
+            module: 'esnext',
+            moduleResolution: 'bundler',
+            paths: { '@shared/*': ['../shared/*'] },
+          },
+        }),
+        'src/index.ts': "import '@shared/dep';",
+        'shared/dep.ts': 'export const dep = 1;',
+      },
+      async (cwd) => {
+        const tree = await parseDependencyTree('src/index.ts', { cwd });
+        expect(tree['src/index.ts']).toMatchObject([
+          { request: '@shared/dep', id: 'shared/dep.ts' },
+        ]);
+      },
+    );
+  });
+
   it.each([undefined, 'node'])(
     'should preserve Node10 subpath lookup with moduleResolution=%s',
     async (moduleResolution) => {
@@ -343,6 +366,142 @@ describe('parser', () => {
     });
     expect(parseCircular(tree)).toEqual([['a.ts', 'b.ts']]);
   });
+
+  it.each([false, true])(
+    'should parse source-phase and attributed imports with transform=%s',
+    async (transform) => {
+      await withProject(
+        {
+          'src/index.ts': [
+            "import source wasm from './static.wasm';",
+            "import text from './text.txt' with { type: 'text' };",
+            'export { wasm, text };',
+            "const dynamic = import.source('./dynamic.wasm');",
+            "const bytes = import.source('./bytes.wasm', { with: { type: 'bytes' } });",
+            "const data = import('./data.json', { with: { type: 'json' } });",
+            "const plain = import('./plain');",
+            '// @dpdm-ignore',
+            "const ignoredSource = import.source('./ignored.wasm');",
+            '// @dpdm-ignore',
+            "const ignoredData = import('./ignored.json', { with: { type: 'json' } });",
+            "const ordinaryCall = loader.source('./ordinary.wasm');",
+            "const metaCall = import.meta.source('./meta.wasm');",
+            "const invalidRequire = require('./invalid', {});",
+            'const computed = import.source(variable);',
+          ].join('\n'),
+          'src/static.wasm': '',
+          'src/text.txt': 'text',
+          'src/dynamic.wasm': '',
+          'src/bytes.wasm': '',
+          'src/data.json': '{}',
+          'src/plain.ts': 'export const plain = 1;',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.ts', {
+            cwd,
+            transform,
+          });
+          expect(tree['src/index.ts']).toMatchObject([
+            {
+              request: './static.wasm',
+              kind: DependencyKind.StaticImport,
+              id: 'src/static.wasm',
+            },
+            {
+              request: './text.txt',
+              kind: DependencyKind.StaticImport,
+              id: 'src/text.txt',
+            },
+            {
+              request: './dynamic.wasm',
+              kind: DependencyKind.DynamicImport,
+              id: 'src/dynamic.wasm',
+            },
+            {
+              request: './bytes.wasm',
+              kind: DependencyKind.DynamicImport,
+              id: 'src/bytes.wasm',
+            },
+            {
+              request: './data.json',
+              kind: DependencyKind.DynamicImport,
+              id: 'src/data.json',
+            },
+            {
+              request: './plain',
+              kind: DependencyKind.DynamicImport,
+              id: 'src/plain.ts',
+            },
+          ]);
+
+          const skipped = await parseDependencyTree('src/index.ts', {
+            cwd,
+            transform,
+            skipDynamicImports: true,
+          });
+          expect(skipped['src/index.ts']).toMatchObject([
+            { request: './static.wasm', kind: DependencyKind.StaticImport },
+            { request: './text.txt', kind: DependencyKind.StaticImport },
+          ]);
+        },
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'should scan import options for nested dependencies with transform=%s',
+    async (transform) => {
+      await withProject(
+        {
+          'src/index.ts': [
+            "const data = import('./data.json', require('./options'));",
+            "const source = import.source('./plugin.wasm', import('./async-options'));",
+            '// @dpdm-ignore',
+            "const ignored = import('./ignored.json', require('./ignored-options'));",
+            '// @dpdm-ignore',
+            "const outerIgnored = import('./outer.json', (() => {",
+            "  return require('./inside-options');",
+            '})());',
+          ].join('\n'),
+          'src/data.json': '{}',
+          'src/plugin.wasm': '',
+          'src/options.ts': 'export const options = {};',
+          'src/async-options.ts': 'export const options = {};',
+          'src/inside-options.ts': 'export const options = {};',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.ts', {
+            cwd,
+            transform,
+          });
+          expect(
+            tree['src/index.ts']?.map(({ request, kind }) => [request, kind]),
+          ).toEqual([
+            ['./data.json', DependencyKind.DynamicImport],
+            ['./options', DependencyKind.CommonJS],
+            ['./plugin.wasm', DependencyKind.DynamicImport],
+            ['./async-options', DependencyKind.DynamicImport],
+            ['./inside-options', DependencyKind.CommonJS],
+          ]);
+
+          const skipped = await parseDependencyTree('src/index.ts', {
+            cwd,
+            transform,
+            skipDynamicImports: true,
+          });
+          expect(
+            skipped['src/index.ts']?.map(({ request, kind }) => [
+              request,
+              kind,
+            ]),
+          ).toEqual([
+            ['./options', DependencyKind.CommonJS],
+            ['./inside-options', DependencyKind.CommonJS],
+          ]);
+        },
+      );
+    },
+  );
 
   it('should resolve dependencies from referenced tsconfig projects', async () => {
     const packages = path.join(fixture, 'packages');

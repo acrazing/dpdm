@@ -19,6 +19,7 @@ import {
   isExportDeclaration,
   isIdentifier,
   isImportDeclaration,
+  isMetaProperty,
   isStatement,
   isStringLiteral,
 } from 'typescript/ast/is';
@@ -54,12 +55,11 @@ function getResolverOptions(options: RawCompilerOptions): RawCompilerOptions {
     const paths = Object.fromEntries(
       Object.entries(options.paths ?? {}).map(([pattern, targets]) => [
         pattern,
-        [...targets, pattern],
+        [...targets, pattern].map((target) => path.resolve(baseUrl, target)),
       ]),
     );
-    paths['*'] ??= ['*'];
+    paths['*'] ??= [path.resolve(baseUrl, '*')];
     resolverOptions.paths = paths;
-    resolverOptions.pathsBasePath = baseUrl;
   }
 
   const defaultedToNode10 =
@@ -272,28 +272,37 @@ function collectDependencyRequests(
       kind = DependencyKind.StaticExport;
     } else if (isCallExpression(node)) {
       const { expression, arguments: args } = node;
-      if (args.length === 1 && isStringLiteral(args[0])) {
+      if (
+        (args.length === 1 || args.length === 2) &&
+        isStringLiteral(args[0])
+      ) {
         if (
-          expression.kind === SyntaxKind.ImportKeyword &&
+          (expression.kind === SyntaxKind.ImportKeyword ||
+            (isMetaProperty(expression) &&
+              expression.keywordToken === SyntaxKind.ImportKeyword &&
+              expression.name.text === 'source')) &&
           !skipDynamicImports
         ) {
           specifier = args[0];
           kind = DependencyKind.DynamicImport;
-        } else if (isIdentifier(expression) && expression.text === 'require') {
+        } else if (
+          args.length === 1 &&
+          isIdentifier(expression) &&
+          expression.text === 'require'
+        ) {
           specifier = args[0];
           kind = DependencyKind.CommonJS;
         }
       }
     }
-    if (!specifier || kind === undefined) {
-      node.forEachChild(visit);
-    } else if (!isIgnored(node)) {
+    if (specifier && kind !== undefined && !isIgnored(node)) {
       requests.push({
         request: specifier.text,
         kind,
         position: specifier.getStart(source),
       });
     }
+    node.forEachChild(visit);
   }
 
   source.forEachChild(visit);

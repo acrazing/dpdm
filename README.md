@@ -25,6 +25,7 @@
 ## Highlights
 
 - Supports `CommonJS`, `ESM`.
+- Supports import attributes and source phase imports, including `import.source()`.
 - Supports `JavaScript` and `TypeScript` completely.
   - Supports TypeScript [path mapping](https://www.typescriptlang.org/docs/handbook/module-resolution.html#path-mapping).
   - Supports package-local `tsconfig.json` files and TypeScript project references.
