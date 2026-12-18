@@ -7,9 +7,10 @@
 import chalk from 'chalk';
 import ora from 'ora';
 import path from 'path';
+import { fileURLToPath } from 'node:url';
 import yargs from 'yargs';
 import { loadConfig } from '../config.js';
-import { writeJson } from '../json.js';
+import { readJsonSync, writeJson } from '../json.js';
 import { parseDependencyTreeWithEntries } from '../parser.js';
 import { Config, ParseOptions } from '../types.js';
 import {
@@ -106,6 +107,11 @@ function parseExclude(value: string | RegExp | undefined): RegExp {
 async function main() {
   const y = yargs(hideBin(process.argv));
   const argv = await y
+    .version(
+      readJsonSync(
+        fileURLToPath(new URL('../../package.json', import.meta.url)),
+      ).version,
+    )
     .strict()
     .usage('$0 [files...]', "Analyze the files' dependencies.", (yargs) => {
       return yargs.positional('files', {

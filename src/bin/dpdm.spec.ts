@@ -1,5 +1,13 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -12,6 +20,52 @@ const fixture = path.join(
 );
 
 describe('CLI', () => {
+  it('reports its own version independently of its caller and hoisted dependencies', async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'dpdm-version-'));
+    const packageDir = path.join(cwd, 'package');
+    try {
+      await cp(
+        path.join(import.meta.dirname, '..'),
+        path.join(packageDir, 'src'),
+        {
+          recursive: true,
+          filter: (filename) => !filename.endsWith('.spec.ts'),
+        },
+      );
+      await writeFile(
+        path.join(cwd, 'package.json'),
+        JSON.stringify({ name: 'consumer', version: '1.2.3', private: true }),
+      );
+      await writeFile(
+        path.join(packageDir, 'package.json'),
+        JSON.stringify({
+          name: 'dpdm-version-fixture',
+          version: '9.8.7',
+          type: 'module',
+        }),
+      );
+      await symlink(
+        path.join(import.meta.dirname, '../../node_modules'),
+        path.join(packageDir, 'node_modules'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const { stdout, stderr } = await execute(
+        process.execPath,
+        [
+          '--import',
+          import.meta.resolve('tsx'),
+          path.join(packageDir, 'src/bin/dpdm.ts'),
+          '--version',
+        ],
+        { cwd },
+      );
+      expect(stdout.trim()).toBe('9.8.7');
+      expect(stderr).toBe('');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('filters dynamic file edges before checking package cycles', async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), 'dpdm-package-cycles-'));
     const files = {
