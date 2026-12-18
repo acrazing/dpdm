@@ -4,7 +4,7 @@
  */
 
 import { decode } from '@jridgewell/sourcemap-codec';
-import fs from 'fs-extra';
+import { statSync } from 'node:fs';
 import path from 'path';
 import {
   type Node,
@@ -149,7 +149,7 @@ function findNearestTsConfig(context: string): string | null {
   while (true) {
     const tsconfig = path.join(current, 'tsconfig.json');
     try {
-      if (fs.statSync(tsconfig).isFile()) {
+      if (statSync(tsconfig).isFile()) {
         return tsconfig;
       }
     } catch {}

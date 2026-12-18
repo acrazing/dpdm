@@ -3,7 +3,7 @@
  * @since 2026-05-09 14:35:00
  */
 
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
 import os from 'os';
 import path from 'path';
 import { DependencyKind } from './consts.js';
@@ -24,11 +24,13 @@ async function withProject(
   );
   try {
     for (const [name, content] of Object.entries(files)) {
-      await fs.outputFile(path.join(cwd, name), content);
+      const filename = path.join(cwd, name);
+      await fs.mkdir(path.dirname(filename), { recursive: true });
+      await fs.writeFile(filename, content);
     }
     await run(cwd);
   } finally {
-    await fs.remove(cwd);
+    await fs.rm(cwd, { recursive: true, force: true });
   }
 }
 

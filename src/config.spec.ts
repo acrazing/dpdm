@@ -3,7 +3,7 @@
  * @since 2026-07-28 23:00:00
  */
 
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
 import os from 'os';
 import path from 'path';
 import { findConfigFile, loadConfig } from './config.js';
@@ -46,8 +46,39 @@ describe('config', () => {
           tree: true,
         });
       } finally {
-        await fs.remove(cwd);
+        await fs.rm(cwd, { recursive: true, force: true });
       }
     },
   );
+
+  it('loads JSON config files containing a UTF-8 BOM', async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dpdm-config-'));
+    try {
+      await fs.writeFile(
+        path.join(cwd, 'dpdm.config.json'),
+        '\uFEFF' + JSON.stringify({ files: ['src/index.ts'], tree: false }),
+      );
+
+      await expect(loadConfig(cwd)).resolves.toEqual({
+        files: ['src/index.ts'],
+        tree: false,
+      });
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed JSON config files', async () => {
+    const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'dpdm-config-'));
+    const filename = path.join(cwd, 'dpdm.config.json');
+    try {
+      await fs.writeFile(filename, '{');
+
+      const config = loadConfig(cwd);
+      await expect(config).rejects.toBeInstanceOf(SyntaxError);
+      await expect(config).rejects.toThrow(filename);
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
+  });
 });

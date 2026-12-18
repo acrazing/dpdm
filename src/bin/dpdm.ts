@@ -5,11 +5,11 @@
  */
 
 import chalk from 'chalk';
-import fs from 'fs-extra';
 import ora from 'ora';
 import path from 'path';
 import yargs from 'yargs';
 import { loadConfig } from '../config.js';
+import { writeJson } from '../json.js';
 import { parseDependencyTree } from '../parser.js';
 import { Config, ParseOptions } from '../types.js';
 import {
@@ -430,11 +430,11 @@ async function main() {
             skippedImports,
           );
       if (output) {
-        await fs.outputJSON(
-          output,
-          { entries: displayedEntries, tree: displayedTree, circulars },
-          { spaces: 2 },
-        );
+        await writeJson(output, {
+          entries: displayedEntries,
+          tree: displayedTree,
+          circulars,
+        });
       }
       if (showTree) {
         console.log(

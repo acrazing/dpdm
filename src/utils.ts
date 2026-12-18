@@ -3,12 +3,14 @@
  * @since 2019-07-17 18:45:32
  */
 
+import { statSync, type Stats } from 'node:fs';
+import fs from 'node:fs/promises';
 import chalk from 'chalk';
-import fs from 'fs-extra';
 import * as G from 'glob';
 import { builtinModules, createRequire } from 'module';
 import path from 'path';
 import { DependencyKind } from './consts.js';
+import { readJson, readJsonSync } from './json.js';
 import {
   Dependency,
   DependencyTree,
@@ -59,16 +61,16 @@ export function normalizeOptions(options: Partial<ParseOptions>): ParseOptions {
   if (options.tsconfig === void 0) {
     try {
       const tsconfig = path.join(newOptions.context, 'tsconfig.json');
-      const stat = fs.statSync(tsconfig);
+      const stat = statSync(tsconfig);
       if (stat.isFile()) {
         newOptions.tsconfig = tsconfig;
       }
     } catch {}
   } else {
     const tsconfig = path.resolve(newOptions.cwd, options.tsconfig);
-    let stat: fs.Stats | undefined;
+    let stat: Stats | undefined;
     try {
-      stat = fs.statSync(tsconfig);
+      stat = statSync(tsconfig);
     } catch {}
     if (!stat || !stat.isFile()) {
       throw new Error(`specified tsconfig "${options.tsconfig}" is not a file`);
@@ -128,7 +130,7 @@ export const simpleResolver: Resolver = async (
   const { resolve } = createRequire(path.resolve(context, 'index.js'));
   try {
     const pkgPath = resolve(path.join(request, 'package.json'), nodePath);
-    const pkgJson = await fs.readJSON(pkgPath);
+    const pkgJson = await readJson(pkgPath);
     const id = path.join(path.dirname(pkgPath), pkgJson.module || pkgJson.main);
     return appendSuffix(id, extensions);
   } catch {}
@@ -189,7 +191,7 @@ function getPackageNameFromPath(
     }
 
     try {
-      const pkg = fs.readJSONSync(path.join(current, 'package.json'));
+      const pkg = readJsonSync(path.join(current, 'package.json'));
       const name =
         typeof pkg.name === 'string' && pkg.name
           ? pkg.name

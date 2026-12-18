@@ -3,12 +3,14 @@
  * @since 2026-07-28 23:00:00
  */
 
-import fs from 'fs-extra';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'module';
 import path from 'path';
 import { ScriptTarget } from 'typescript/ast';
 import { API, ModuleKind } from 'typescript/async';
 import { pathToFileURL } from 'url';
+import { readJson } from './json.js';
 import type { Config } from './types.js';
 
 const configNames = [
@@ -37,7 +39,7 @@ function unwrapConfig(value: unknown): Config {
 }
 
 async function loadTsConfigFile(filename: string): Promise<Config> {
-  const source = await fs.readFile(filename, 'utf8');
+  const source = await readFile(filename, 'utf8');
   const api = new API();
   let output: string;
   try {
@@ -87,7 +89,7 @@ export function defineConfig(config: Config): Config {
 export function findConfigFile(cwd: string): string | undefined {
   for (const name of configNames) {
     const filename = path.join(cwd, name);
-    if (fs.existsSync(filename)) {
+    if (existsSync(filename)) {
       return filename;
     }
   }
@@ -107,7 +109,7 @@ export async function loadConfig(
 
   const ext = path.extname(filename);
   if (ext === '.json') {
-    return unwrapConfig(await fs.readJSON(filename));
+    return unwrapConfig(await readJson(filename));
   }
   if (ext === '.ts' || ext === '.mts' || ext === '.cts') {
     return loadTsConfigFile(filename);

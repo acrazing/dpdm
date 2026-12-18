@@ -3,11 +3,18 @@
  * @since 2019-07-17 18:45:47
  */
 
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'path';
-import { parseCircular, parseWarnings, simpleResolver } from './utils.js';
+import {
+  getPackageName,
+  parseCircular,
+  parseWarnings,
+  simpleResolver,
+} from './utils.js';
 import type { Dependency } from './types.js';
 import { DependencyKind } from './consts.js';
+import { writeJson } from './json.js';
 
 describe('util', () => {
   it('should resolve correctly', async () => {
@@ -15,7 +22,7 @@ describe('util', () => {
     const local = await simpleResolver(import.meta.dirname, './bin/dpdm', ext);
     const index = await simpleResolver(import.meta.dirname, '.', ext);
 
-    await fs.outputJSON('node_modules/dpdm-ut-parent/package.json', {
+    await writeJson('node_modules/dpdm-ut-parent/package.json', {
       name: 'dpdm-ut-parent',
       version: '1.0.0',
       main: 'index.js',
@@ -23,9 +30,9 @@ describe('util', () => {
         'dpdm-ut-deep': '^1.0.0',
       },
     });
-    await fs.outputFile('node_modules/dpdm-ut-parent/index.js', '');
+    await fs.writeFile('node_modules/dpdm-ut-parent/index.js', '');
 
-    await fs.outputJSON(
+    await writeJson(
       'node_modules/dpdm-ut-parent/node_modules/dpdm-ut-deep/package.json',
       {
         name: 'dpdm-ut-deep',
@@ -33,17 +40,17 @@ describe('util', () => {
         main: 'index.js',
       },
     );
-    await fs.outputFile(
+    await fs.writeFile(
       'node_modules/dpdm-ut-parent/node_modules/dpdm-ut-deep/index.js',
       '',
     );
 
-    await fs.outputJSON('node_modules/dpdm-ut-deep/package.json', {
+    await writeJson('node_modules/dpdm-ut-deep/package.json', {
       name: 'dpdm-ut-deep',
       version: '2.0.0',
       main: 'index.js',
     });
-    await fs.outputFile('node_modules/dpdm-ut-deep/index.js', '');
+    await fs.writeFile('node_modules/dpdm-ut-deep/index.js', '');
 
     const pkg = await simpleResolver(
       import.meta.dirname,
@@ -66,6 +73,35 @@ describe('util', () => {
       ),
       null,
     ]);
+  });
+
+  it('should resolve and name packages with a BOM-prefixed package.json', async () => {
+    const cwd = await fs.realpath(
+      await fs.mkdtemp(join(tmpdir(), 'dpdm-package-')),
+    );
+    const packageDir = join(cwd, 'node_modules/bom-package');
+    const moduleFile = join(packageDir, 'module.js');
+    try {
+      await fs.mkdir(packageDir, { recursive: true });
+      await fs.writeFile(
+        join(packageDir, 'package.json'),
+        '\uFEFF' +
+          JSON.stringify({
+            name: 'bom-package',
+            main: 'index.js',
+            module: 'module.js',
+          }),
+      );
+      await fs.writeFile(moduleFile, '');
+      await fs.writeFile(join(packageDir, 'index.js'), '');
+
+      await expect(
+        simpleResolver(cwd, 'bom-package', ['', '.js']),
+      ).resolves.toBe(moduleFile);
+      expect(getPackageName(cwd, moduleFile)).toBe('bom-package');
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
   });
 
   describe('When parsing circular', () => {
