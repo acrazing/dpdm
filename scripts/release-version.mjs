@@ -55,11 +55,13 @@ export function getReleasePlan({
   if (change !== undefined && !['patch', 'minor', 'major'].includes(change)) {
     throw new Error('Version change must be none, patch, minor or major');
   }
-  if (distTag === 'latest' && change === undefined) {
-    throw new Error('Standard releases require patch, minor or major');
+  let [major, minor, patch, rc] = parseVersion(currentVersion);
+  if (distTag === 'latest' && change === undefined && rc === undefined) {
+    throw new Error(
+      'Publishing latest without a version change requires a current rc.N version',
+    );
   }
 
-  let [major, minor, patch, rc] = parseVersion(currentVersion);
   if (change === 'major') {
     if (distTag === 'rc' || rc === undefined || minor !== 0 || patch !== 0) {
       major = increment(major);

@@ -12,7 +12,7 @@ on:
           - rc
           - latest
       version:
-        description: Version change (none continues the current RC; latest requires a change)
+        description: Version change (none continues RC or promotes it to latest)
         required: false
         default: none
         type: choice

@@ -74,10 +74,37 @@ describe('standard version selection', () => {
   }
 
   for (const bump of [undefined, '', 'none']) {
-    it(`requires an explicit standard-release bump when bump=${String(bump)}`, () => {
+    it(`promotes an RC without changing its core version when bump=${String(bump)}`, () => {
+      for (const [current, next] of [
+        ['0.0.0-rc.0', '0.0.0'],
+        ['4.3.1-rc.12', '4.3.1'],
+        ['5.0.0-rc.1', '5.0.0'],
+      ]) {
+        assert.deepEqual(
+          release(current, { distTag: 'latest', bump }),
+          expected(next, 'latest'),
+        );
+      }
+    });
+
+    it(`requires an RC to omit a standard-release bump when bump=${String(bump)}`, () => {
       assert.throws(() => release('4.3.0', { distTag: 'latest', bump }));
     });
   }
+
+  it('requires an exact rc.N version to promote without a bump', () => {
+    for (const currentVersion of [
+      '4.3.0-beta.1',
+      '4.3.0-rc',
+      '4.3.0-rc.01',
+      '4.3.0-rc.1.extra',
+      '4.3.0-rc.1+metadata',
+    ]) {
+      assert.throws(() =>
+        release(currentVersion, { distTag: 'latest', bump: 'none' }),
+      );
+    }
+  });
 });
 
 describe('existing published and Git versions', () => {
@@ -164,6 +191,38 @@ describe('existing published and Git versions', () => {
     );
   });
 
+  for (const bump of [undefined, '', 'none']) {
+    it(`rejects an already published version when promoting an RC with bump=${String(bump)}`, () => {
+      assert.throws(
+        () =>
+          release('4.3.1-rc.2', {
+            distTag: 'latest',
+            bump,
+            existingVersions: ['4.3.1-rc.2', '4.3.1'],
+          }),
+        /Version 4\.3\.1 already exists/,
+      );
+    });
+  }
+
+  it('promotes an RC when only other prereleases and unrelated standard versions exist', () => {
+    const existingVersions = Object.freeze([
+      '4.3.0',
+      '4.3.1-rc.0',
+      '4.3.1-rc.2',
+      '4.3.1-rc.99',
+      '5.0.0',
+    ]);
+    assert.deepEqual(
+      release('4.3.1-rc.2', {
+        distTag: 'latest',
+        bump: 'none',
+        existingVersions,
+      }),
+      expected('4.3.1', 'latest'),
+    );
+  });
+
   it('rejects RC sequence overflow from an existing version', () => {
     assert.throws(() =>
       release('4.3.0', {
@@ -187,6 +246,38 @@ describe('release branch restrictions', () => {
         branch: 'codex/typescript-7.1',
         distTag: 'latest',
         bump: 'patch',
+      }),
+    );
+  });
+
+  it('rejects RC promotion to latest from a feature branch', () => {
+    assert.throws(
+      () =>
+        release('5.0.0-rc.1', {
+          branch: 'codex/typescript-7.1',
+          distTag: 'latest',
+          bump: 'none',
+        }),
+      /Only the default branch can publish standard releases/,
+    );
+  });
+
+  it('allows RC promotion only from the actual default branch', () => {
+    assert.deepEqual(
+      release('5.0.0-rc.1', {
+        branch: 'main',
+        defaultBranch: 'main',
+        distTag: 'latest',
+        bump: 'none',
+      }),
+      expected('5.0.0', 'latest'),
+    );
+    assert.throws(() =>
+      release('5.0.0-rc.1', {
+        branch: 'master',
+        defaultBranch: 'main',
+        distTag: 'latest',
+        bump: 'none',
       }),
     );
   });
