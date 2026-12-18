@@ -41,23 +41,30 @@ dpdm follows semantic versioning:
 - Minor: backward-compatible features and CLI options.
 - Major: breaking CLI, API, output, or dependency-resolution behavior.
 
+Maintenance targets 5.x. Bug fixes and dependency security updates are not
+backported to 4.x.
+
 ## Releases
 
 After CI passes, run the GitHub Actions **Release** workflow and select the
 branch to publish using **Run workflow → Branch** (or `gh workflow run` with
 `--ref`). Select the npm `dist-tag` and optional version change:
 
-| Branch         | dist-tag  | Version change                        |
-| -------------- | --------- | ------------------------------------- |
-| Default branch | `latest`  | `patch`, `minor`, or `major` required |
-| Default branch | `rc`      | `none`, `patch`, `minor`, or `major`  |
-| Other branches | `rc` only | `none`, `patch`, `minor`, or `major`  |
+| Branch         | dist-tag  | Version change                                 |
+| -------------- | --------- | ---------------------------------------------- |
+| Default branch | `latest`  | `none` (RC only), `patch`, `minor`, or `major` |
+| Default branch | `rc`      | `none`, `patch`, `minor`, or `major`           |
+| Other branches | `rc` only | `none`, `patch`, `minor`, or `major`           |
 
-The defaults are `dist-tag=rc` and `version=none`. With no version change, the
-workflow adds or increments the RC suffix on the current core version. An
-explicit RC change increments the core version first and resets the suffix to
-`rc.0`. Standard releases use npm's version rules, including promotion of an
-existing RC to its standard version.
+The defaults are `dist-tag=rc` and `version=none`. For RC releases, `none` adds
+or increments the RC suffix on the current core version. An explicit RC change
+increments the core version first and resets the suffix to `rc.0`.
+
+For `latest`, `none` requires the current version to be `x.y.z-rc.N` and removes
+that suffix without changing the core version. The resulting standard version
+must not already exist in npm or Git tags. Explicit standard-release changes use
+npm's version rules, including promotion of an existing RC to its standard
+version.
 
 | Current version | dist-tag | Change  | New version  |
 | --------------- | -------- | ------- | ------------ |
@@ -67,6 +74,7 @@ existing RC to its standard version.
 | `4.3.0-rc.2`    | `rc`     | `minor` | `4.4.0-rc.0` |
 | `4.3.0-rc.2`    | `rc`     | `major` | `5.0.0-rc.0` |
 | `4.3.0-rc.2`    | `latest` | `patch` | `4.3.0`      |
+| `5.0.0-rc.1`    | `latest` | `none`  | `5.0.0`      |
 
 For example, release an RC from the current development branch:
 
@@ -75,11 +83,18 @@ gh workflow run release.yml --ref codex/typescript-7.1 -f dist-tag=rc
 gh workflow run release.yml --ref codex/typescript-7.1 -f dist-tag=rc -f version=minor
 ```
 
-All branches share npm versions and Git tags. Without a version change, the
-workflow uses the next RC number beyond the existing Git and npm versions of
-the same core version. Explicit changes keep `rc.0` and fail if that version
-already exists; standard-version collisions also fail before any version
-commit. Releases run serially and push only their version commit and tag.
+To promote the current RC on `master` to its standard version:
+
+```bash
+gh workflow run release.yml --ref master -f dist-tag=latest -f version=none
+```
+
+All branches share npm versions and Git tags. For RC releases without a version
+change, the workflow uses the next RC number beyond the existing Git and npm
+versions of the same core version. Explicit RC changes keep `rc.0` and fail if
+that version already exists; standard-version collisions also fail before any
+version commit. Releases run serially and push only their version commit and
+tag.
 
 The workflow validates release rules, runs tests, checks types, builds the
 package, commits the version, publishes to npm with provenance and the chosen

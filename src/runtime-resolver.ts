@@ -45,6 +45,23 @@ function resolutionResult(url: string) {
   };
 }
 
+function packageImportFallback(request: string, error: unknown) {
+  const failure = error as { code?: string; url?: unknown } | undefined;
+  if (
+    request.startsWith('#') &&
+    failure &&
+    (failure.code === 'ERR_MODULE_NOT_FOUND' ||
+      failure.code === 'ERR_UNSUPPORTED_DIR_IMPORT') &&
+    typeof failure.url === 'string' &&
+    failure.url.startsWith('file:')
+  ) {
+    // Node already selected and validated the imports target. Let dpdm apply
+    // its extension/index lookup without reimplementing package-map matching.
+    return failure.url;
+  }
+  return undefined;
+}
+
 function registerResolver() {
   if (typeof module.registerHooks === 'function') {
     module.registerHooks({
@@ -53,19 +70,32 @@ function registerResolver() {
         if (!prepared) {
           return nextResolve(specifier, context);
         }
-        const result = nextResolve(prepared.request, prepared.context);
-        return resolutionResult(result.url);
+        try {
+          const result = nextResolve(prepared.request, prepared.context);
+          return resolutionResult(result.url);
+        } catch (error) {
+          const target = packageImportFallback(prepared.request, error);
+          if (target) return resolutionResult(target);
+          throw error;
+        }
       },
     });
   } else {
     const hook = `
       const prepareRequest = ${prepareRequest.toString()};
       const resolutionResult = ${resolutionResult.toString()};
+      const packageImportFallback = ${packageImportFallback.toString()};
       export async function resolve(specifier, context, nextResolve) {
         const prepared = prepareRequest(specifier, context);
         if (!prepared) return nextResolve(specifier, context);
-        const result = await nextResolve(prepared.request, prepared.context);
-        return resolutionResult(result.url);
+        try {
+          const result = await nextResolve(prepared.request, prepared.context);
+          return resolutionResult(result.url);
+        } catch (error) {
+          const target = packageImportFallback(prepared.request, error);
+          if (target) return resolutionResult(target);
+          throw error;
+        }
       }
     `;
     module.register(
@@ -113,7 +143,11 @@ export async function resolveRuntimeModule(
         'export { default } from ' + JSON.stringify(specifier),
       );
     const { default: url } = (await import(facade)) as { default: string };
-    return url.startsWith('file:') ? fileURLToPath(url) : null;
+    return url.startsWith('file:')
+      ? fileURLToPath(url)
+      : module.isBuiltin(url)
+        ? url
+        : null;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (
