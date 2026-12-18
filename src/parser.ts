@@ -3,7 +3,6 @@
  * @since 2019-07-17 18:45:32
  */
 
-import { decode } from '@jridgewell/sourcemap-codec';
 import { isBuiltin } from 'node:module';
 import { statSync } from 'node:fs';
 import path from 'path';
@@ -429,11 +428,19 @@ type DependencyRequest = Pick<Dependency, 'request' | 'kind'> & {
 };
 type LocatedDependencyRequest = DependencyRequest & { position: number };
 
+const transformCompilerOptions: RawCompilerOptions = {
+  target: ScriptTarget.ESNext,
+  module: ModuleKind.ESNext,
+  jsx: JsxEmit.Preserve,
+  verbatimModuleSyntax: false,
+};
+
 function collectDependencyRequests(
   source: SourceFile,
   skipDynamicImports: boolean,
   fileMode: ResolutionMode,
   dynamicMode: ResolutionMode,
+  enableComments: boolean,
 ): LocatedDependencyRequest[] {
   const requests: LocatedDependencyRequest[] = [];
 
@@ -499,7 +506,11 @@ function collectDependencyRequests(
         }
       }
     }
-    if (specifier && kind !== undefined && !isIgnored(node)) {
+    if (
+      specifier &&
+      kind !== undefined &&
+      (!enableComments || !isIgnored(node))
+    ) {
       requests.push({
         request: specifier.text,
         kind,
@@ -528,11 +539,8 @@ async function filterEmittedRequests(
     // The dependency parser accepts JSX in both .ts and .tsx files.
     fileName: 'module.tsx',
     compilerOptions: {
-      target: ScriptTarget.ESNext,
-      module: ModuleKind.ESNext,
-      jsx: JsxEmit.Preserve,
+      ...transformCompilerOptions,
       sourceMap: true,
-      verbatimModuleSyntax: false,
     },
   });
   if (!sourceMapText) {
@@ -543,6 +551,7 @@ async function filterEmittedRequests(
 
   // Match the original literal positions so repeated requests remain distinct
   // and ignore comments stay attached to the original statements.
+  const { decode } = await import('@jridgewell/sourcemap-codec');
   const { mappings } = JSON.parse(sourceMapText) as { mappings: string };
   const unmapped = new Set(requests.map(({ position }) => position));
   const lineStarts = source.getLineStarts();
@@ -569,9 +578,27 @@ async function readDependencyRequests(
     resolver.getFileMode(id),
     resolver.getDynamicMode(id),
   ]);
-  const parsed = await api.createSourceFileFromFile(id, {
-    scriptKind: ScriptKind.TSX,
-  });
+  const transform =
+    options.transform &&
+    ['.ts', '.tsx', '.mts', '.cts'].includes(path.extname(id));
+  let parsed: Awaited<ReturnType<API['createSourceFile']>>;
+  if (transform && !options.enableComments) {
+    const { outputText } = await api.transpileModuleFromFile(id, {
+      fileName: 'module.tsx',
+      compilerOptions: {
+        ...transformCompilerOptions,
+        sourceMap: false,
+        removeComments: true,
+      },
+    });
+    parsed = await api.createSourceFile(id, outputText, {
+      scriptKind: ScriptKind.TSX,
+    });
+  } else {
+    parsed = await api.createSourceFileFromFile(id, {
+      scriptKind: ScriptKind.TSX,
+    });
+  }
   try {
     const { sourceFile } = parsed;
     const requests = collectDependencyRequests(
@@ -579,13 +606,9 @@ async function readDependencyRequests(
       options.skipDynamicImports,
       fileMode,
       dynamicMode,
+      options.enableComments,
     );
-    const ext = path.extname(id);
-    if (
-      requests.length &&
-      options.transform &&
-      ['.ts', '.tsx', '.mts', '.cts'].includes(ext)
-    ) {
+    if (requests.length && transform && options.enableComments) {
       return await filterEmittedRequests(sourceFile, requests, api);
     }
     return requests;

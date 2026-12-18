@@ -144,13 +144,24 @@ Requires Node.js 22.12.0 or later.
 
 11. Ignore imports from source comments:
 
+    ```bash
+    dpdm ./src/index.ts --enable-comments
+    ```
+
     ```typescript
     // @dpdm-ignore
     import './intentional-cycle';
     ```
 
     The `@dpdm-ignore` comment can be placed before an `import`, `export`,
-    `require()`, or dynamic `import()` dependency.
+    `require()`, or dynamic `import()` dependency. Comment handling is disabled
+    by default. Enable it with `--enable-comments` or `enableComments: true`
+    in the API or config file. Use `--no-enable-comments` to override a config
+    that enables it.
+
+    With `--transform`, enabling comments also enables source maps to associate
+    emitted dependencies with their original comments. Without comment handling,
+    `--transform` skips source map generation for better performance.
 
 12. Ignore selected warnings:
 
@@ -193,6 +204,8 @@ Options:
                                   package tsconfig.json for each source file.               [string]
   -T, --transform                 omit TypeScript dependencies that the compiler removes from
                                   JavaScript output
+                                                                          [boolean] [default: false]
+      --enable-comments           honor @dpdm-ignore comments, disabled by default
                                                                           [boolean] [default: false]
       --exit-code                 exit with specified code, the value format is CASE:CODE,
                                   `circular` is the only supported CASE, CODE should be a integer
@@ -267,6 +280,7 @@ parseDependencyTree('./index', {/* options, see below */}).then((tree) => {
      tsconfig: string | undefined;
      onProgress: (event: 'start' | 'end', target: string) => void;
      transform: boolean;
+     enableComments: boolean;
      skipDynamicImports: boolean;
    }
 
@@ -286,6 +300,7 @@ parseDependencyTree('./index', {/* options, see below */}).then((tree) => {
      warning?: boolean;
      tsconfig?: string;
      transform?: boolean;
+     enableComments?: boolean;
      exitCode?: string;
      progress?: boolean;
      detectUnusedFilesFrom?: string;

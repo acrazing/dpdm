@@ -657,6 +657,7 @@ describe('parser', () => {
     ];
     const tree = await parseDependencyTree(entries, {
       cwd: fixture,
+      enableComments: true,
     });
 
     expect(tree['packages/comment-ignore/src/index.ts']).toEqual([]);
@@ -676,103 +677,171 @@ describe('parser', () => {
       await parseDependencyTree(entries, {
         cwd: fixture,
         transform: true,
+        enableComments: true,
       }),
     ).toEqual(tree);
   });
 
-  it('should elide type imports and retain ignore comments through transforms', async () => {
-    await withProject(
-      {
-        'src/index.ts': [
-          "import type { T } from './types';",
-          '// @dpdm-ignore',
-          "enum N { X = require('./ignored') }",
-          "export { runtime } from './runtime';",
-        ].join('\n'),
-        'src/types.ts': 'export type T = string;',
-        'src/ignored.ts': 'export const ignored = 1;',
-        'src/runtime.ts': 'export const runtime = 1;',
-      },
-      async (cwd) => {
-        const original = await parseDependencyTree('src/index.ts', { cwd });
-        expect(original['src/index.ts']).toMatchObject([
-          { request: './types', id: 'src/types.ts' },
-          { request: './runtime', id: 'src/runtime.ts' },
-        ]);
+  it.each([undefined, false, true])(
+    'should process ignore comments only when enableComments=%s',
+    async (enableComments) => {
+      await withProject(
+        {
+          'src/index.ts': [
+            "import type { T } from './types';",
+            '// @dpdm-ignore',
+            "enum N { X = require('./ignored') }",
+            "export { runtime } from './runtime';",
+          ].join('\n'),
+          'src/types.ts': 'export type T = string;',
+          'src/ignored.ts': 'export const ignored = 1;',
+          'src/runtime.ts': 'export const runtime = 1;',
+        },
+        async (cwd) => {
+          const original = await parseDependencyTree('src/index.ts', {
+            cwd,
+            ...(enableComments === undefined ? {} : { enableComments }),
+          });
+          expect(original['src/index.ts']).toMatchObject([
+            { request: './types', id: 'src/types.ts' },
+            ...(enableComments
+              ? []
+              : [{ request: './ignored', id: 'src/ignored.ts' }]),
+            { request: './runtime', id: 'src/runtime.ts' },
+          ]);
 
-        const transformed = await parseDependencyTree('src/index.ts', {
-          cwd,
-          transform: true,
-        });
-        expect(transformed['src/index.ts']).toMatchObject([
-          { request: './runtime', id: 'src/runtime.ts' },
-        ]);
-      },
-    );
-  });
+          const transformed = await parseDependencyTree('src/index.ts', {
+            cwd,
+            transform: true,
+            ...(enableComments === undefined ? {} : { enableComments }),
+          });
+          expect(transformed['src/index.ts']).toMatchObject([
+            ...(enableComments
+              ? []
+              : [{ request: './ignored', id: 'src/ignored.ts' }]),
+            { request: './runtime', id: 'src/runtime.ts' },
+          ]);
+        },
+      );
+    },
+  );
 
-  it('should elide imports used only as types and keep imports used at runtime', async () => {
-    await withProject(
-      {
-        'src/index.tsx': [
-          "import { Model } from './model';",
-          "import { Runtime, type Options } from './mixed';",
-          "import React from './react';",
-          "import './setup';",
-          "import { Reexport } from './reexport';",
-          'export type Shape = typeof Model & Options;',
-          'export { Reexport };',
-          'export const rendered = <Runtime />;',
-        ].join('\n'),
-        'src/model.ts': 'export class Model {}',
-        'src/mixed.ts':
-          'export const Runtime = () => null; export type Options = {};',
-        'src/react.ts': 'export default {};',
-        'src/setup.ts': 'export {};',
-        'src/reexport.ts': 'export const Reexport = 1;',
-      },
-      async (cwd) => {
-        const tree = await parseDependencyTree('src/index.tsx', {
-          cwd,
-          transform: true,
-        });
-        expect(tree['src/index.tsx']).toMatchObject([
-          { request: './mixed', id: 'src/mixed.ts' },
-          { request: './react', id: 'src/react.ts' },
-          { request: './setup', id: 'src/setup.ts' },
-          { request: './reexport', id: 'src/reexport.ts' },
-        ]);
-      },
-    );
-  });
+  it.each([undefined, false, true])(
+    'should emit source maps only when enableComments=%s',
+    async (enableComments) => {
+      await withProject(
+        {
+          'src/index.ts': "import './runtime';",
+          'src/runtime.ts': 'export const runtime = 1;',
+        },
+        async (cwd) => {
+          const transpile = vi.spyOn(API.prototype, 'transpileModule');
+          const transpileFile = vi.spyOn(
+            API.prototype,
+            'transpileModuleFromFile',
+          );
+          try {
+            const tree = await parseDependencyTree('src/index.ts', {
+              cwd,
+              transform: true,
+              ...(enableComments === undefined ? {} : { enableComments }),
+            });
+            expect(tree['src/index.ts']).toMatchObject([
+              { request: './runtime', id: 'src/runtime.ts' },
+            ]);
+            const outputs = await Promise.all(
+              [...transpile.mock.results, ...transpileFile.mock.results].map(
+                ({ value }) => value,
+              ),
+            );
+            expect(outputs.length).toBeGreaterThan(0);
+            for (const output of outputs) {
+              expect(Boolean(output.sourceMapText)).toBe(
+                Boolean(enableComments),
+              );
+            }
+          } finally {
+            transpile.mockRestore();
+            transpileFile.mockRestore();
+          }
+        },
+      );
+    },
+  );
 
-  it('should filter repeated requests using their original source positions', async () => {
-    await withProject(
-      {
-        'src/index.ts': [
-          "import { Model } from './shared';",
-          "const label = '😀'; import { first } from './shared';",
-          '// @dpdm-ignore',
-          "import { second } from './shared';",
-          "export { type Model, first } from './shared';",
-          'export type Type = Model;',
-          'export const value = label + (first + second);',
-        ].join('\r\n'),
-        'src/shared.ts':
-          'export type Model = string; export const first = 1, second = 2;',
-      },
-      async (cwd) => {
-        const tree = await parseDependencyTree('src/index.ts', {
-          cwd,
-          transform: true,
-        });
-        expect(tree['src/index.ts']).toMatchObject([
-          { kind: DependencyKind.StaticImport, id: 'src/shared.ts' },
-          { kind: DependencyKind.StaticExport, id: 'src/shared.ts' },
-        ]);
-      },
-    );
-  });
+  it.each([false, true])(
+    'should preserve runtime imports with enableComments=%s',
+    async (enableComments) => {
+      await withProject(
+        {
+          'src/index.tsx': [
+            "import { Model } from './model';",
+            "import { Runtime, type Options } from './mixed';",
+            "import React from './react';",
+            "import './setup';",
+            "import { Reexport } from './reexport';",
+            'export type Shape = typeof Model & Options;',
+            'export { Reexport };',
+            'export const rendered = <Runtime />;',
+          ].join('\n'),
+          'src/model.ts': 'export class Model {}',
+          'src/mixed.ts':
+            'export const Runtime = () => null; export type Options = {};',
+          'src/react.ts': 'export default {};',
+          'src/setup.ts': 'export {};',
+          'src/reexport.ts': 'export const Reexport = 1;',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.tsx', {
+            cwd,
+            transform: true,
+            enableComments,
+          });
+          expect(tree['src/index.tsx']).toMatchObject([
+            { request: './mixed', id: 'src/mixed.ts' },
+            { request: './react', id: 'src/react.ts' },
+            { request: './setup', id: 'src/setup.ts' },
+            { request: './reexport', id: 'src/reexport.ts' },
+          ]);
+        },
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'should filter repeated requests with enableComments=%s',
+    async (enableComments) => {
+      await withProject(
+        {
+          'src/index.ts': [
+            "import { Model } from './shared';",
+            "const label = '😀'; import { first } from './shared';",
+            '// @dpdm-ignore',
+            "import { second } from './shared';",
+            "export { type Model, first } from './shared';",
+            'export type Type = Model;',
+            'export const value = label + (first + second);',
+          ].join('\r\n'),
+          'src/shared.ts':
+            'export type Model = string; export const first = 1, second = 2;',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.ts', {
+            cwd,
+            transform: true,
+            enableComments,
+          });
+          expect(tree['src/index.ts']).toMatchObject([
+            { kind: DependencyKind.StaticImport, id: 'src/shared.ts' },
+            ...(enableComments
+              ? []
+              : [{ kind: DependencyKind.StaticImport, id: 'src/shared.ts' }]),
+            { kind: DependencyKind.StaticExport, id: 'src/shared.ts' },
+          ]);
+        },
+      );
+    },
+  );
 
   it('should resolve dependencies from the nearest package tsconfig', async () => {
     const source = path.join(fixture, 'packages/ref-cycle/src');
@@ -809,9 +878,14 @@ describe('parser', () => {
     expect(parseCircular(tree)).toEqual([['a.ts', 'b.ts']]);
   });
 
-  it.each([false, true])(
-    'should parse source-phase and attributed imports with transform=%s',
-    async (transform) => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    'should parse source-phase and attributed imports with transform=%s, enableComments=%s',
+    async (transform, enableComments) => {
       await withProject(
         {
           'src/index.ts': [
@@ -842,6 +916,7 @@ describe('parser', () => {
           const tree = await parseDependencyTree('src/index.ts', {
             cwd,
             transform,
+            enableComments,
           });
           expect(tree['src/index.ts']).toMatchObject([
             {
@@ -874,11 +949,26 @@ describe('parser', () => {
               kind: DependencyKind.DynamicImport,
               id: 'src/plain.ts',
             },
+            ...(enableComments
+              ? []
+              : [
+                  {
+                    request: './ignored.wasm',
+                    kind: DependencyKind.DynamicImport,
+                    id: null,
+                  },
+                  {
+                    request: './ignored.json',
+                    kind: DependencyKind.DynamicImport,
+                    id: null,
+                  },
+                ]),
           ]);
 
           const skipped = await parseDependencyTree('src/index.ts', {
             cwd,
             transform,
+            enableComments,
             skipDynamicImports: true,
           });
           expect(skipped['src/index.ts']).toMatchObject([
@@ -890,9 +980,14 @@ describe('parser', () => {
     },
   );
 
-  it.each([false, true])(
-    'should scan import options for nested dependencies with transform=%s',
-    async (transform) => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    'should scan nested import options with transform=%s, enableComments=%s',
+    async (transform, enableComments) => {
       await withProject(
         {
           'src/index.ts': [
@@ -915,6 +1010,7 @@ describe('parser', () => {
           const tree = await parseDependencyTree('src/index.ts', {
             cwd,
             transform,
+            enableComments,
           });
           expect(
             tree['src/index.ts']?.map(({ request, kind }) => [request, kind]),
@@ -923,12 +1019,20 @@ describe('parser', () => {
             ['./options', DependencyKind.CommonJS],
             ['./plugin.wasm', DependencyKind.DynamicImport],
             ['./async-options', DependencyKind.DynamicImport],
+            ...(enableComments
+              ? []
+              : [
+                  ['./ignored.json', DependencyKind.DynamicImport],
+                  ['./ignored-options', DependencyKind.CommonJS],
+                  ['./outer.json', DependencyKind.DynamicImport],
+                ]),
             ['./inside-options', DependencyKind.CommonJS],
           ]);
 
           const skipped = await parseDependencyTree('src/index.ts', {
             cwd,
             transform,
+            enableComments,
             skipDynamicImports: true,
           });
           expect(
@@ -938,6 +1042,9 @@ describe('parser', () => {
             ]),
           ).toEqual([
             ['./options', DependencyKind.CommonJS],
+            ...(enableComments
+              ? []
+              : [['./ignored-options', DependencyKind.CommonJS]]),
             ['./inside-options', DependencyKind.CommonJS],
           ]);
         },

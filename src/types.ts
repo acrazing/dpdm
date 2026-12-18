@@ -15,6 +15,7 @@ export interface ParseOptions {
   tsconfig: string | undefined;
   onProgress: (event: 'start' | 'end', target: string) => void;
   transform: boolean;
+  enableComments: boolean;
   skipDynamicImports: boolean;
 }
 
@@ -37,6 +38,7 @@ export interface Config {
   warning?: boolean;
   tsconfig?: string;
   transform?: boolean;
+  enableComments?: boolean;
   exitCode?: string;
   progress?: boolean;
   detectUnusedFilesFrom?: string;

@@ -66,6 +66,83 @@ describe('CLI', () => {
     }
   });
 
+  it.each([
+    { transform: false, config: undefined, flags: [], enabled: false },
+    { transform: true, config: undefined, flags: [], enabled: false },
+    {
+      transform: false,
+      config: undefined,
+      flags: ['--enable-comments'],
+      enabled: true,
+    },
+    { transform: true, config: true, flags: [], enabled: true },
+    {
+      transform: true,
+      config: true,
+      flags: ['--no-enable-comments'],
+      enabled: false,
+    },
+    {
+      transform: true,
+      config: false,
+      flags: ['--enable-comments'],
+      enabled: true,
+    },
+  ])(
+    'handles comments with transform=$transform, config=$config, flags=$flags',
+    async ({ transform, config, flags, enabled }) => {
+      const cwd = await mkdtemp(path.join(tmpdir(), 'dpdm-comments-'));
+      const output = path.join(cwd, 'result.json');
+      try {
+        await writeFile(
+          path.join(cwd, 'entry.ts'),
+          "// @dpdm-ignore\nimport './ignored';",
+        );
+        await writeFile(
+          path.join(cwd, 'ignored.ts'),
+          'export const value = 1;',
+        );
+        await writeFile(
+          path.join(cwd, 'dpdm.config.json'),
+          JSON.stringify({ transform, enableComments: config }),
+        );
+        const { stdout, stderr } = await execute(process.execPath, [
+          '--import',
+          'tsx',
+          cli,
+          '--cwd',
+          cwd,
+          '--output',
+          output,
+          '--no-progress',
+          '--no-tree',
+          '--no-warning',
+          '--no-circular',
+          ...flags,
+          'entry.ts',
+        ]);
+
+        const { tree } = JSON.parse(await readFile(output, 'utf8'));
+        expect(tree['entry.ts']).toEqual(
+          enabled
+            ? []
+            : [
+                {
+                  issuer: 'entry.ts',
+                  request: './ignored',
+                  kind: 'StaticImport',
+                  id: 'ignored.ts',
+                },
+              ],
+        );
+        expect(stdout).toBe('');
+        expect(stderr).toBe('');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('filters dynamic file edges before checking package cycles', async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), 'dpdm-package-cycles-'));
     const files = {

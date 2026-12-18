@@ -64,6 +64,7 @@ export const defaultOptions: ParseOptions = {
   exclude: /node_modules/,
   tsconfig: void 0,
   transform: false,
+  enableComments: false,
   skipDynamicImports: false,
   onProgress: () => void 0,
 };

@@ -175,6 +175,10 @@ async function main() {
       desc: 'omit TypeScript dependencies that the compiler removes from JavaScript output',
       alias: 'T',
     })
+    .option('enable-comments', {
+      type: 'boolean',
+      desc: 'honor @dpdm-ignore comments, disabled by default',
+    })
     .option('exit-code', {
       type: 'string',
       desc:
@@ -390,6 +394,11 @@ async function main() {
       argv.transform as boolean | undefined,
       config.transform,
       defaultOptions.transform,
+    ),
+    enableComments: firstDefined(
+      argv.enableComments as boolean | undefined,
+      config.enableComments,
+      defaultOptions.enableComments,
     ),
     skipDynamicImports: skipDynamicImports === 'tree',
     onProgress,
