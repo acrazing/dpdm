@@ -5,15 +5,18 @@
  */
 
 import chalk from 'chalk';
-import fs from 'fs-extra';
 import ora from 'ora';
 import path from 'path';
+import { fileURLToPath } from 'node:url';
 import yargs from 'yargs';
-import { loadConfig } from '../config';
-import { parseDependencyTree } from '../parser';
-import { Config, ParseOptions } from '../types';
+import { loadConfig } from '../config.js';
+import { readJsonSync, writeJson } from '../json.js';
+import { parseDependencyTreeWithEntries } from '../parser.js';
+import { Config, ParseOptions } from '../types.js';
 import {
   defaultOptions,
+  createPackageNameResolver,
+  filterCircularDependencies,
   globFiles,
   groupCircularsByPackage,
   groupDependencyTreeByPackage,
@@ -24,10 +27,10 @@ import {
   prettyCircular,
   prettyTree,
   prettyWarning,
-  simpleResolver,
+  relativePath,
   uniqueCirculars,
-} from '../utils';
-import type { SkippedImport } from '../utils';
+} from '../utils.js';
+import type { SkippedImport } from '../utils.js';
 import { hideBin } from 'yargs/helpers';
 
 function splitSkipImportValue(value: string): string[] {
@@ -36,7 +39,7 @@ function splitSkipImportValue(value: string): string[] {
 
 function normalizeCircularId(context: string, id: string) {
   const fullPath = path.isAbsolute(id) ? id : path.resolve(context, id);
-  return path.relative(context, fullPath);
+  return relativePath(context, fullPath);
 }
 
 function resolveFromCwd(cwd: string, target: string): string {
@@ -104,6 +107,11 @@ function parseExclude(value: string | RegExp | undefined): RegExp {
 async function main() {
   const y = yargs(hideBin(process.argv));
   const argv = await y
+    .version(
+      readJsonSync(
+        fileURLToPath(new URL('../../package.json', import.meta.url)),
+      ).version,
+    )
     .strict()
     .usage('$0 [files...]', "Analyze the files' dependencies.", (yargs) => {
       return yargs.positional('files', {
@@ -164,8 +172,12 @@ async function main() {
     })
     .option('transform', {
       type: 'boolean',
-      desc: 'transform typescript modules to javascript before analyze, it allows you to omit types dependency in typescript',
+      desc: 'omit TypeScript dependencies that the compiler removes from JavaScript output',
       alias: 'T',
+    })
+    .option('enable-comments', {
+      type: 'boolean',
+      desc: 'honor @dpdm-ignore comments, disabled by default',
     })
     .option('exit-code', {
       type: 'string',
@@ -241,8 +253,8 @@ async function main() {
   if (exitCode) {
     exitCode.split(',').forEach((c) => {
       const [label, code] = c.split(':');
-      if (!code || !isFinite(+code)) {
-        throw new TypeError(`exit code should be a number`);
+      if (!code || !Number.isInteger(+code) || +code < 0 || +code > 128) {
+        throw new TypeError(`exit code should be an integer between 0 and 128`);
       }
       if (!exitCases.has(label)) {
         throw new TypeError(`unsupported exit case "${label}"`);
@@ -250,8 +262,6 @@ async function main() {
       exitCodes.push([label, +code]);
     });
   }
-
-  const o = ora('Start analyzing dependencies...').start();
 
   let total = 0;
   let ended = 0;
@@ -324,6 +334,12 @@ async function main() {
     context,
   );
 
+  const o = ora({
+    text: 'Start analyzing dependencies...',
+    isEnabled: progress,
+    isSilent: !progress,
+  }).start();
+
   function onProgress(event: 'start' | 'end', target: string) {
     switch (event) {
       case 'start':
@@ -379,49 +395,48 @@ async function main() {
       config.transform,
       defaultOptions.transform,
     ),
+    enableComments: firstDefined(
+      argv.enableComments as boolean | undefined,
+      config.enableComments,
+      defaultOptions.enableComments,
+    ),
     skipDynamicImports: skipDynamicImports === 'tree',
     onProgress,
   };
 
-  parseDependencyTree(files, options)
-    .then(async (tree) => {
+  parseDependencyTreeWithEntries(files, options)
+    .then(async ({ tree, entries }) => {
       if (isEmpty(tree)) {
         throw new Error(`No entry files were matched.`);
       }
       o.succeed(`[${ended}/${total}] Analyze done!`);
-      const entriesDeep = await Promise.all(
-        files.map((g) => globFiles(g, cwd)),
-      );
-      const entries = await Promise.all(
-        Array<string>()
-          .concat(...entriesDeep)
-          .map((name) => {
-            const fullName = resolveFromCwd(cwd, name);
-            return simpleResolver(cwd, fullName, options.extensions).then(
-              (id) => path.relative(context, id || fullName),
-            );
-          }),
-      );
+      const resolvePackage = createPackageNameResolver(context);
       const displayedTree = groupByPackage
-        ? groupDependencyTreeByPackage(tree, context)
+        ? groupDependencyTreeByPackage(tree, context, resolvePackage)
         : tree;
       const displayedEntries = groupByPackage
-        ? groupEntriesByPackage(entries, context)
+        ? groupEntriesByPackage(entries, context, resolvePackage)
         : entries;
+      const circularTree = groupByPackage
+        ? filterCircularDependencies(
+            tree,
+            skipDynamicImports === 'circular',
+            skippedImports,
+          )
+        : tree;
       const circulars = groupByPackage
         ? uniqueCirculars([
             ...parseCircular(
-              displayedTree,
-              skipDynamicImports === 'circular',
-              skippedImports,
+              groupDependencyTreeByPackage(
+                circularTree,
+                context,
+                resolvePackage,
+              ),
             ),
             ...groupCircularsByPackage(
-              parseCircular(
-                tree,
-                skipDynamicImports === 'circular',
-                skippedImports,
-              ),
+              parseCircular(circularTree),
               context,
+              resolvePackage,
             ),
           ])
         : parseCircular(
@@ -430,11 +445,11 @@ async function main() {
             skippedImports,
           );
       if (output) {
-        await fs.outputJSON(
-          output,
-          { entries: displayedEntries, tree: displayedTree, circulars },
-          { spaces: 2 },
-        );
+        await writeJson(output, {
+          entries: displayedEntries,
+          tree: displayedTree,
+          circulars,
+        });
       }
       if (showTree) {
         console.log(
@@ -485,7 +500,7 @@ async function main() {
       if (detectUnusedFilesFrom) {
         const allFiles = await globFiles(detectUnusedFilesFrom, cwd);
         const shortAllFiles = allFiles.map((v) =>
-          path.relative(context, resolveFromCwd(cwd, v)),
+          relativePath(context, resolveFromCwd(cwd, v)),
         );
         const unusedFiles = shortAllFiles.filter((v) => !(v in tree)).sort();
         console.log(chalk.bold.cyan('• Unused files'));

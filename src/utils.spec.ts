@@ -3,19 +3,103 @@
  * @since 2019-07-17 18:45:47
  */
 
-import fs from 'fs-extra';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'path';
-import { parseCircular, parseWarnings, simpleResolver } from './utils';
-import type { Dependency } from './types';
-import { DependencyKind } from './consts';
+import {
+  getPackageName,
+  groupDependencyTreeByPackage,
+  normalizeOptions,
+  parseCircular,
+  parseWarnings,
+  prettyTree,
+  shortenTree,
+  simpleResolver,
+} from './utils.js';
+import type { Dependency } from './types.js';
+import { DependencyKind } from './consts.js';
+import { writeJson } from './json.js';
 
 describe('util', () => {
+  it('preserves built-in module IDs when shortening a graph from another context', () => {
+    const context = join(import.meta.dirname, '../fixtures/config');
+    const issuer = join(context, 'src/index.ts');
+    const tree = {
+      [issuer]: [
+        {
+          issuer,
+          request: 'node:fs',
+          kind: DependencyKind.StaticImport,
+          id: 'node:fs',
+        },
+      ],
+      'node:fs': [],
+    };
+    const shortened = shortenTree(context, tree);
+    expect(shortened['src/index.ts']?.[0].id).toBe('node:fs');
+    expect(shortened['node:fs']).toEqual([]);
+    expect(parseWarnings(shortened)).toEqual(['node "node:fs"']);
+  });
+
+  it('normalizes options without mutating caller-owned arrays', () => {
+    const extensions = ['.ts'];
+    const js = ['.ts'];
+    Object.freeze(extensions);
+    const options = normalizeOptions({ extensions, js });
+    expect(options.extensions).toEqual(['', '.ts']);
+    expect(extensions).toEqual(['.ts']);
+    options.js.push('.js');
+    expect(js).toEqual(['.ts']);
+  });
+
+  it('keeps the root node number when a tree points back to its root', () => {
+    const tree = {
+      a: [
+        {
+          issuer: 'a',
+          request: 'b',
+          kind: DependencyKind.StaticImport,
+          id: 'b',
+        },
+      ],
+      b: [
+        {
+          issuer: 'b',
+          request: 'a',
+          kind: DependencyKind.StaticImport,
+          id: 'a',
+        },
+      ],
+    };
+    const output = prettyTree(tree, ['a']);
+    expect(output.match(/0\).*a/g)).toHaveLength(2);
+    expect(output).not.toContain('2)');
+  });
+
+  it('retains static package edges when a dynamic import was encountered first', () => {
+    const context = join(import.meta.dirname, '../fixtures/parser/monorepo');
+    const a = 'packages/cycle-a/src/index.ts';
+    const b = 'packages/cycle-b/src/index.ts';
+    const tree = {
+      [a]: [
+        { issuer: a, request: b, kind: DependencyKind.DynamicImport, id: b },
+        { issuer: a, request: b, kind: DependencyKind.StaticImport, id: b },
+      ],
+      [b]: [
+        { issuer: b, request: a, kind: DependencyKind.StaticImport, id: a },
+      ],
+    };
+    expect(
+      parseCircular(groupDependencyTreeByPackage(tree, context), true),
+    ).toEqual([['@repo/cycle-a', '@repo/cycle-b']]);
+  });
+
   it('should resolve correctly', async () => {
     const ext = ['', '.js', '.jsx', '.ts', '.tsx', '.json'];
-    const local = await simpleResolver(__dirname, './bin/dpdm', ext);
-    const index = await simpleResolver(__dirname, '.', ext);
+    const local = await simpleResolver(import.meta.dirname, './bin/dpdm', ext);
+    const index = await simpleResolver(import.meta.dirname, '.', ext);
 
-    await fs.outputJSON('node_modules/dpdm-ut-parent/package.json', {
+    await writeJson('node_modules/dpdm-ut-parent/package.json', {
       name: 'dpdm-ut-parent',
       version: '1.0.0',
       main: 'index.js',
@@ -23,9 +107,9 @@ describe('util', () => {
         'dpdm-ut-deep': '^1.0.0',
       },
     });
-    await fs.outputFile('node_modules/dpdm-ut-parent/index.js', '');
+    await fs.writeFile('node_modules/dpdm-ut-parent/index.js', '');
 
-    await fs.outputJSON(
+    await writeJson(
       'node_modules/dpdm-ut-parent/node_modules/dpdm-ut-deep/package.json',
       {
         name: 'dpdm-ut-deep',
@@ -33,31 +117,68 @@ describe('util', () => {
         main: 'index.js',
       },
     );
-    await fs.outputFile(
+    await fs.writeFile(
       'node_modules/dpdm-ut-parent/node_modules/dpdm-ut-deep/index.js',
       '',
     );
 
-    await fs.outputJSON('node_modules/dpdm-ut-deep/package.json', {
+    await writeJson('node_modules/dpdm-ut-deep/package.json', {
       name: 'dpdm-ut-deep',
       version: '2.0.0',
       main: 'index.js',
     });
-    await fs.outputFile('node_modules/dpdm-ut-deep/index.js', '');
+    await fs.writeFile('node_modules/dpdm-ut-deep/index.js', '');
 
-    const pkg = await simpleResolver(__dirname, 'dpdm-ut-parent', ext);
+    const pkg = await simpleResolver(
+      import.meta.dirname,
+      'dpdm-ut-parent',
+      ext,
+    );
     const deepPkg = await simpleResolver(dirname(pkg!), 'dpdm-ut-deep', ext);
-    const notFound = await simpleResolver(__dirname, './utils.tsx', ext);
+    const notFound = await simpleResolver(
+      import.meta.dirname,
+      './utils.tsx',
+      ext,
+    );
     expect([local, index, pkg, deepPkg, notFound]).toEqual([
-      join(__dirname, 'bin/dpdm.ts'),
-      join(__dirname, 'index.ts'),
-      join(__dirname, '../node_modules/dpdm-ut-parent/index.js'),
+      join(import.meta.dirname, 'bin/dpdm.ts'),
+      join(import.meta.dirname, 'index.ts'),
+      join(import.meta.dirname, '../node_modules/dpdm-ut-parent/index.js'),
       join(
-        __dirname,
+        import.meta.dirname,
         '../node_modules/dpdm-ut-parent/node_modules/dpdm-ut-deep/index.js',
       ),
       null,
     ]);
+  });
+
+  it('should resolve and name packages with a BOM-prefixed package.json', async () => {
+    const cwd = await fs.realpath(
+      await fs.mkdtemp(join(tmpdir(), 'dpdm-package-')),
+    );
+    const packageDir = join(cwd, 'node_modules/bom-package');
+    const moduleFile = join(packageDir, 'module.js');
+    try {
+      await fs.mkdir(packageDir, { recursive: true });
+      await fs.writeFile(
+        join(packageDir, 'package.json'),
+        '\uFEFF' +
+          JSON.stringify({
+            name: 'bom-package',
+            main: 'index.js',
+            module: 'module.js',
+          }),
+      );
+      await fs.writeFile(moduleFile, '');
+      await fs.writeFile(join(packageDir, 'index.js'), '');
+
+      await expect(
+        simpleResolver(cwd, 'bom-package', ['', '.js']),
+      ).resolves.toBe(moduleFile);
+      expect(getPackageName(cwd, moduleFile)).toBe('bom-package');
+    } finally {
+      await fs.rm(cwd, { recursive: true, force: true });
+    }
   });
 
   describe('When parsing circular', () => {
@@ -289,6 +410,33 @@ describe('util', () => {
   });
 
   describe('When parsing warnings', () => {
+    it('applies stateful ignore patterns consistently without changing their state', () => {
+      const pattern = /missing/g;
+      pattern.lastIndex = 2;
+      const tree = Object.fromEntries(
+        ['a.ts', 'b.ts'].map((issuer) => [
+          issuer,
+          [
+            {
+              issuer,
+              request: 'missing',
+              kind: DependencyKind.StaticImport,
+              id: null,
+            },
+          ],
+        ]),
+      );
+      expect(
+        parseWarnings(tree, undefined, { ignoreMissWarnings: [pattern] }),
+      ).toEqual([]);
+      expect(pattern.lastIndex).toBe(2);
+      expect(
+        parseWarnings(tree, undefined, {
+          ignoreMissWarnings: [Object.freeze(/missing/)],
+        }),
+      ).toEqual([]);
+    });
+
     it('Should ignore miss warnings matching import request patterns', () => {
       const tree = {
         'src/index.ts': [

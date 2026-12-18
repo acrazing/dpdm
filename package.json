@@ -1,6 +1,6 @@
 {
   "name": "dpdm",
-  "version": "4.3.0",
+  "version": "5.0.0-rc.1",
   "description": "Analyze circular dependencies in your JavaScript/TypeScript projects.",
   "keywords": [
     "circular",
@@ -12,81 +12,63 @@
     "TypeScript"
   ],
   "author": "acrazing <joking.young@gmail.com>",
+  "type": "module",
   "main": "lib/index.js",
-  "module": "lib/index.mjs",
   "types": "lib/index.d.ts",
   "files": [
     "assets/",
     "lib/",
-    "src/"
+    "src/",
+    "!**/*.spec.*"
   ],
   "bin": {
     "dpdm": "lib/bin/dpdm.js"
   },
-  "sideEffects": [
-    "*.css",
-    "*.less",
-    "*.scss"
-  ],
+  "sideEffects": false,
   "scripts": {
-    "build": "run-s clean && run-p build:cjs build:esm && run-s build:esm:rename build:cjs:rename",
-    "build:cjs": "tsc --outDir cjs --module commonjs",
-    "build:cjs:rename": "run-p build:cjs:rename:js build:cjs:rename:map",
-    "build:cjs:rename:js": "find ./cjs -type f -name '*.js' | sed -E 's/^\\.\\/cjs\\/(.+)$/\\1/' | xargs -I % mv ./cjs/% ./lib/%",
-    "build:cjs:rename:map": "find ./cjs -type f -name '*.js.map' | sed -E 's/^\\.\\/cjs\\/(.+)$/\\1/' | xargs -I % mv ./cjs/% ./lib/%",
-    "build:esm": "tsc --outDir lib --module esnext --declaration",
-    "build:esm:rename": "run-p build:esm:rename:js build:esm:rename:map",
-    "build:esm:rename:js": "find ./lib -type f -name '*.js' | sed -E 's/^(.+)\\.js$/\\1/' | xargs -I % mv %.js %.mjs",
-    "build:esm:rename:map": "find ./lib -type f -name '*.js.map' | sed -E 's/^(.+)\\.js\\.map$/\\1/' | xargs -I % mv %.js.map %.mjs.map",
-    "clean": "rm -rf cjs esm lib build temp .cache",
-    "prepublishOnly": "run-s test build",
-    "start": "npm run clean && npm run build:esm -- --watch",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\"",
+    "check:package": "node scripts/check-package.mjs",
+    "prepublishOnly": "npm run test -- --run && npm run typecheck && npm run build && npm run check:package",
+    "start": "npm run clean && tsc -p tsconfig.build.json --watch",
     "test": "vitest",
+    "test:release": "node --test scripts/release-version.test.mjs",
     "typecheck": "tsc --noEmit",
-    "demo": "ts-node -T ./src/bin/dpdm.ts ./example/index.js",
-    "prepare": "husky install"
+    "demo": "node --import tsx ./src/bin/dpdm.ts ./example/index.js",
+    "prepare": "husky"
   },
   "repository": {
     "type": "git",
     "url": "git@github.com:acrazing/dpdm.git"
   },
   "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "devDependencies": {
-    "@types/fs-extra": "^11.0.4",
+    "@types/node": "^22.20.8",
     "@types/yargs": "^17.0.35",
     "husky": "^9.1.7",
-    "lint-staged": "^16.2.7",
-    "npm-run-all2": "^9.0.3",
-    "prettier": "^3.8.1",
-    "pretty-quick": "^4.2.2",
-    "ts-node": "^10.9.2",
-    "tsx": "^4.21.0",
-    "vitest": "^4.0.18"
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
-    "chalk": "^5.6.2",
-    "fs-extra": "^11.3.3",
-    "glob": "^13.0.0",
-    "ora": "^9.1.0",
-    "tslib": "^2.8.1",
-    "typescript": "^5.9.3",
-    "yargs": "^18.0.0"
+    "@jridgewell/sourcemap-codec": "^1.6.0",
+    "chalk": "^6.0.1",
+    "glob": "^15.0.8",
+    "ora": "^10.0.0",
+    "typescript": "7.1.2",
+    "yargs": "^18.2.1"
   },
   "lint-staged": {
     "**/*": "prettier --write --ignore-unknown"
   },
   "prettier": {
-    "printWidth": 80,
     "tabWidth": 2,
-    "useTabs": false,
-    "semi": true,
-    "singleQuote": true,
-    "jsxSingleQuote": false,
-    "trailingComma": "all",
-    "bracketSpacing": true,
-    "jsxBracketSameLine": false,
-    "arrowParens": "always",
-    "endOfLine": "lf"
+    "singleQuote": true
   },
   "packageManager": "yarn@1.22.22"
 }

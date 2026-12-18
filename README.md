@@ -25,6 +25,7 @@
 ## Highlights
 
 - Supports `CommonJS`, `ESM`.
+- Supports import attributes and source phase imports, including `import.source()`.
 - Supports `JavaScript` and `TypeScript` completely.
   - Supports TypeScript [path mapping](https://www.typescriptlang.org/docs/handbook/module-resolution.html#path-mapping).
   - Supports package-local `tsconfig.json` files and TypeScript project references.
@@ -35,6 +36,8 @@
 - Stable output: This is compared to `madge`, whose results are completely inconclusive when analyze `TypeScript`.
 
 ## Install
+
+Requires Node.js 22.12.0 or later.
 
 1. For command line
 
@@ -135,7 +138,15 @@
     `dpdm.config.js`, or `dpdm.config.json` in the working directory. CLI
     options override config file values.
 
+    `.mts` configs use ESM, including `import.meta.url` and top-level `await`.
+    `.ts` configs follow the nearest `package.json` `type` field; `.cts`
+    configs use CommonJS and support `require`, `__filename`, and `__dirname`.
+
 11. Ignore imports from source comments:
+
+    ```bash
+    dpdm ./src/index.ts --enable-comments
+    ```
 
     ```typescript
     // @dpdm-ignore
@@ -143,7 +154,14 @@
     ```
 
     The `@dpdm-ignore` comment can be placed before an `import`, `export`,
-    `require()`, or dynamic `import()` dependency.
+    `require()`, or dynamic `import()` dependency. Comment handling is disabled
+    by default. Enable it with `--enable-comments` or `enableComments: true`
+    in the API or config file. Use `--no-enable-comments` to override a config
+    that enables it.
+
+    With `--transform`, enabling comments also enables source maps to associate
+    emitted dependencies with their original comments. Without comment handling,
+    `--transform` skips source map generation for better performance.
 
 12. Ignore selected warnings:
 
@@ -169,9 +187,9 @@ Options:
       --cwd                       the working directory used to match files and resolve relative
                                   paths, default is current directory                       [string]
       --extensions, --ext         comma separated extensions to resolve
-                                                  [string] [default: ".ts,.tsx,.mjs,.js,.jsx,.json"]
+                                                  [string] [default: ".ts,.tsx,.mts,.cts,.mjs,.cjs,.js,.jsx,.json"]
       --js                        comma separated extensions indicate the file is js like
-                                                        [string] [default: ".ts,.tsx,.mjs,.js,.jsx"]
+                                                        [string] [default: ".ts,.tsx,.mts,.cts,.mjs,.cjs,.js,.jsx"]
       --include                   included filenames regexp in string, default includes all files
                                                                             [string] [default: ".*"]
       --exclude                   excluded filenames regexp in string, set as empty string to
@@ -184,8 +202,10 @@ Options:
                                   is tsconfig.json if it exists in context directory. Project
                                   references are supported. When omitted, dpdm can use the nearest
                                   package tsconfig.json for each source file.               [string]
-  -T, --transform                 transform typescript modules to javascript before analyze, it
-                                  allows you to omit types dependency in typescript
+  -T, --transform                 omit TypeScript dependencies that the compiler removes from
+                                  JavaScript output
+                                                                          [boolean] [default: false]
+      --enable-comments           honor @dpdm-ignore comments, disabled by default
                                                                           [boolean] [default: false]
       --exit-code                 exit with specified code, the value format is CASE:CODE,
                                   `circular` is the only supported CASE, CODE should be a integer
@@ -207,11 +227,17 @@ Options:
   -h, --help                      Show help                                                [boolean]
 ```
 
+Projects that used TypeScript's Classic module resolution can use relative
+imports or `paths` aliases for bare imports that previously resolved to files in
+an ancestor directory.
+
 ### Example output
 
 ![Screenshot](./assets/screenshot.png)
 
 ## Usage as a package
+
+The package is published as native ESM.
 
 ```typescript jsx
 import {
@@ -221,9 +247,7 @@ import {
   prettyCircular,
 } from 'dpdm';
 
-parseDependencyTree('./index', {
-  /* options, see below */
-}).then((tree) => {
+parseDependencyTree('./index', {/* options, see below */}).then((tree) => {
   const circulars = parseCircular(tree);
   console.log(prettyCircular(circulars));
 });
@@ -256,6 +280,7 @@ parseDependencyTree('./index', {
      tsconfig: string | undefined;
      onProgress: (event: 'start' | 'end', target: string) => void;
      transform: boolean;
+     enableComments: boolean;
      skipDynamicImports: boolean;
    }
 
@@ -275,6 +300,7 @@ parseDependencyTree('./index', {
      warning?: boolean;
      tsconfig?: string;
      transform?: boolean;
+     enableComments?: boolean;
      exitCode?: string;
      progress?: boolean;
      detectUnusedFilesFrom?: string;

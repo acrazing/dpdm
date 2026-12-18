@@ -3,7 +3,7 @@
  * @since 2019-07-17 18:45:59
  */
 
-import { DependencyKind } from './consts';
+import { DependencyKind } from './consts.js';
 
 export interface ParseOptions {
   cwd: string;
@@ -15,6 +15,7 @@ export interface ParseOptions {
   tsconfig: string | undefined;
   onProgress: (event: 'start' | 'end', target: string) => void;
   transform: boolean;
+  enableComments: boolean;
   skipDynamicImports: boolean;
 }
 
@@ -37,6 +38,7 @@ export interface Config {
   warning?: boolean;
   tsconfig?: string;
   transform?: boolean;
+  enableComments?: boolean;
   exitCode?: string;
   progress?: boolean;
   detectUnusedFilesFrom?: string;
