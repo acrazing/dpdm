@@ -4,6 +4,9 @@ Thanks for helping improve dpdm.
 
 Use an up-to-date Node.js 24 release for local development to match CI.
 CI also checks the minimum supported Node.js 22.12.0, Node.js 26, and Windows.
+Development tools are installed with Node.js 24 before CI switches to the
+target runtime; the latest lint-staged requires a newer Node.js than the
+package's minimum runtime.
 
 ## Maintenance Standards
 
