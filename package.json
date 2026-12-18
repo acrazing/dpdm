@@ -23,21 +23,16 @@
   "bin": {
     "dpdm": "lib/bin/dpdm.js"
   },
-  "sideEffects": [
-    "*.css",
-    "*.less",
-    "*.scss"
-  ],
+  "sideEffects": false,
   "scripts": {
-    "build": "run-s clean build:esm",
-    "build:esm": "tsc",
-    "clean": "rm -rf cjs esm lib build temp .cache",
-    "prepublishOnly": "run-s test build",
-    "start": "npm run clean && npm run build:esm -- --watch",
+    "build": "npm run clean && tsc",
+    "clean": "rm -rf lib",
+    "prepublishOnly": "npm run test -- --run && npm run build",
+    "start": "npm run clean && tsc --watch",
     "test": "vitest",
     "typecheck": "tsc --noEmit",
     "demo": "node --import tsx ./src/bin/dpdm.ts ./example/index.js",
-    "prepare": "husky install"
+    "prepare": "husky"
   },
   "repository": {
     "type": "git",
@@ -52,9 +47,7 @@
     "@types/yargs": "^17.0.35",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.0",
-    "npm-run-all2": "^9.0.4",
     "prettier": "^3.10.0",
-    "pretty-quick": "^4.2.2",
     "tsx": "^4.23.15",
     "vite": "^8.3.8",
     "vitest": "^5.1.0"
@@ -73,17 +66,8 @@
     "**/*": "prettier --write --ignore-unknown"
   },
   "prettier": {
-    "printWidth": 80,
     "tabWidth": 2,
-    "useTabs": false,
-    "semi": true,
-    "singleQuote": true,
-    "jsxSingleQuote": false,
-    "trailingComma": "all",
-    "bracketSpacing": true,
-    "bracketSameLine": false,
-    "arrowParens": "always",
-    "endOfLine": "lf"
+    "singleQuote": true
   },
   "packageManager": "yarn@1.22.22"
 }
