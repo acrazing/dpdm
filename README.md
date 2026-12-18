@@ -220,6 +220,8 @@ an ancestor directory.
 
 ## Usage as a package
 
+The package is published as native ESM.
+
 ```typescript jsx
 import {
   defineConfig,

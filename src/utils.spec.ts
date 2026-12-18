@@ -12,8 +12,8 @@ import { DependencyKind } from './consts.js';
 describe('util', () => {
   it('should resolve correctly', async () => {
     const ext = ['', '.js', '.jsx', '.ts', '.tsx', '.json'];
-    const local = await simpleResolver(__dirname, './bin/dpdm', ext);
-    const index = await simpleResolver(__dirname, '.', ext);
+    const local = await simpleResolver(import.meta.dirname, './bin/dpdm', ext);
+    const index = await simpleResolver(import.meta.dirname, '.', ext);
 
     await fs.outputJSON('node_modules/dpdm-ut-parent/package.json', {
       name: 'dpdm-ut-parent',
@@ -45,15 +45,23 @@ describe('util', () => {
     });
     await fs.outputFile('node_modules/dpdm-ut-deep/index.js', '');
 
-    const pkg = await simpleResolver(__dirname, 'dpdm-ut-parent', ext);
+    const pkg = await simpleResolver(
+      import.meta.dirname,
+      'dpdm-ut-parent',
+      ext,
+    );
     const deepPkg = await simpleResolver(dirname(pkg!), 'dpdm-ut-deep', ext);
-    const notFound = await simpleResolver(__dirname, './utils.tsx', ext);
+    const notFound = await simpleResolver(
+      import.meta.dirname,
+      './utils.tsx',
+      ext,
+    );
     expect([local, index, pkg, deepPkg, notFound]).toEqual([
-      join(__dirname, 'bin/dpdm.ts'),
-      join(__dirname, 'index.ts'),
-      join(__dirname, '../node_modules/dpdm-ut-parent/index.js'),
+      join(import.meta.dirname, 'bin/dpdm.ts'),
+      join(import.meta.dirname, 'index.ts'),
+      join(import.meta.dirname, '../node_modules/dpdm-ut-parent/index.js'),
       join(
-        __dirname,
+        import.meta.dirname,
         '../node_modules/dpdm-ut-parent/node_modules/dpdm-ut-deep/index.js',
       ),
       null,

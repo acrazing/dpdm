@@ -12,8 +12,8 @@
     "TypeScript"
   ],
   "author": "acrazing <joking.young@gmail.com>",
+  "type": "module",
   "main": "lib/index.js",
-  "module": "lib/index.mjs",
   "types": "lib/index.d.ts",
   "files": [
     "assets/",
@@ -29,9 +29,8 @@
     "*.scss"
   ],
   "scripts": {
-    "build": "run-s clean && run-p build:cjs build:esm",
-    "build:cjs": "tsc --outDir lib",
-    "build:esm": "node ./scripts/prepare-esm.cjs && tsc --outDir lib/esm --module esnext --moduleResolution bundler --declaration --declarationDir lib",
+    "build": "run-s clean build:esm",
+    "build:esm": "tsc",
     "clean": "rm -rf cjs esm lib build temp .cache",
     "prepublishOnly": "run-s test build",
     "start": "npm run clean && npm run build:esm -- --watch",

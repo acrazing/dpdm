@@ -33,7 +33,7 @@ async function withProject(
 }
 
 describe('parser', () => {
-  const fixture = path.join(__dirname, '../fixtures/parser/monorepo');
+  const fixture = path.join(import.meta.dirname, '../fixtures/parser/monorepo');
 
   it('should parse relative entries from a custom cwd', async () => {
     const tree = await parseDependencyTree('packages/shared/src/index.ts', {

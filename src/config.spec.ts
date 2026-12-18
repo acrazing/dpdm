@@ -9,7 +9,7 @@ import path from 'path';
 import { findConfigFile, loadConfig } from './config.js';
 
 describe('config', () => {
-  const fixture = path.join(__dirname, '../fixtures/config');
+  const fixture = path.join(import.meta.dirname, '../fixtures/config');
 
   it('should find and load TypeScript config files', async () => {
     expect(findConfigFile(fixture)).toBe(path.join(fixture, 'dpdm.config.ts'));
