@@ -17,6 +17,7 @@ package's minimum runtime.
 
   ```bash
   npm run test -- --run
+  npm run test:release
   npm run typecheck
   npm run build
   npm run check:package
@@ -42,11 +43,48 @@ dpdm follows semantic versioning:
 
 ## Releases
 
-Use the GitHub Actions release workflow from the default branch after CI is
-green. Choose the version bump type (`patch`, `minor`, or `major`) according to
-the rules above. The workflow runs tests, checks types, builds the package,
-bumps the version, creates a tag, publishes to npm with provenance, and creates
-a GitHub release.
+After CI passes, run the GitHub Actions **Release** workflow and select the
+branch to publish using **Run workflow → Branch** (or `gh workflow run` with
+`--ref`). Select the npm `dist-tag` and optional version change:
+
+| Branch         | dist-tag  | Version change                        |
+| -------------- | --------- | ------------------------------------- |
+| Default branch | `latest`  | `patch`, `minor`, or `major` required |
+| Default branch | `rc`      | `none`, `patch`, `minor`, or `major`  |
+| Other branches | `rc` only | `none`, `patch`, `minor`, or `major`  |
+
+The defaults are `dist-tag=rc` and `version=none`. With no version change, the
+workflow adds or increments the RC suffix on the current core version. An
+explicit RC change increments the core version first and resets the suffix to
+`rc.0`. Standard releases use npm's version rules, including promotion of an
+existing RC to its standard version.
+
+| Current version | dist-tag | Change  | New version  |
+| --------------- | -------- | ------- | ------------ |
+| `4.3.0`         | `rc`     | `none`  | `4.3.0-rc.0` |
+| `4.3.0-rc.2`    | `rc`     | `none`  | `4.3.0-rc.3` |
+| `4.3.0-rc.2`    | `rc`     | `patch` | `4.3.1-rc.0` |
+| `4.3.0-rc.2`    | `rc`     | `minor` | `4.4.0-rc.0` |
+| `4.3.0-rc.2`    | `rc`     | `major` | `5.0.0-rc.0` |
+| `4.3.0-rc.2`    | `latest` | `patch` | `4.3.0`      |
+
+For example, release an RC from the current development branch:
+
+```bash
+gh workflow run release.yml --ref codex/typescript-7.1 -f dist-tag=rc
+gh workflow run release.yml --ref codex/typescript-7.1 -f dist-tag=rc -f version=minor
+```
+
+All branches share npm versions and Git tags. Without a version change, the
+workflow uses the next RC number beyond the existing Git and npm versions of
+the same core version. Explicit changes keep `rc.0` and fail if that version
+already exists; standard-version collisions also fail before any version
+commit. Releases run serially and push only their version commit and tag.
+
+The workflow validates release rules, runs tests, checks types, builds the
+package, commits the version, publishes to npm with provenance and the chosen
+dist-tag, and creates a GitHub release. RC releases are marked as prereleases
+and do not replace GitHub's latest release.
 The workflow runs validation once before publishing. Direct `npm publish`
 continues to run the `prepublishOnly` checks.
 

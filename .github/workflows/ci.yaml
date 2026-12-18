@@ -66,6 +66,9 @@ jobs:
       - name: Run tests
         run: yarn test --run
 
+      - name: Check release rules
+        run: yarn test:release
+
       - name: Check types
         run: yarn typecheck
 

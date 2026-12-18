@@ -3,12 +3,21 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Version bump type
+      dist-tag:
+        description: npm channel (branches other than the default can only use rc)
         required: true
-        default: patch
+        default: rc
         type: choice
         options:
+          - rc
+          - latest
+      version:
+        description: Version change (none continues the current RC; latest requires a change)
+        required: false
+        default: none
+        type: choice
+        options:
+          - none
           - patch
           - minor
           - major
@@ -30,15 +39,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
-
-      - name: Validate release ref
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          if [ "${GITHUB_REF_TYPE}" != "branch" ] || [ "${GITHUB_REF_NAME}" != "${DEFAULT_BRANCH}" ]; then
-            echo "Release workflow must run from the default branch (${DEFAULT_BRANCH})."
-            exit 1
-          fi
+          ref: ${{ github.ref }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -46,6 +47,17 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
+
+      - name: Check release rules
+        run: node --test scripts/release-version.test.mjs
+
+      - name: Plan release
+        id: version
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_DIST_TAG: ${{ inputs['dist-tag'] }}
+          RELEASE_BUMP: ${{ inputs.version }}
+        run: node scripts/release-version.mjs
 
       - name: Install Yarn
         run: npm install --global yarn@1.22.22 --force
@@ -71,31 +83,41 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Bump version
-        id: version
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          npm version "${{ inputs.version }}" --no-git-tag-version
-          version="$(node -p "require('./package.json').version")"
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "tag=v${version}" >> "${GITHUB_OUTPUT}"
+          npm version "${RELEASE_VERSION}" --no-git-tag-version --ignore-scripts
 
       - name: Commit version and tag
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_TAG: ${{ steps.version.outputs.gitTag }}
         run: |
           git add package.json
-          git commit -m "${{ steps.version.outputs.version }}"
-          git tag -a "${{ steps.version.outputs.tag }}" -m "${{ steps.version.outputs.tag }}"
+          git commit -m "${RELEASE_VERSION}"
+          git tag -a "${RELEASE_TAG}" -m "${RELEASE_TAG}"
 
       - name: Push version commit and tag
-        run: git push origin "HEAD:${{ github.ref_name }}" --follow-tags
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.gitTag }}
+        run: git push --atomic --no-follow-tags origin "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${RELEASE_TAG}"
 
       - name: Publish to npm
         # The checks and production build already ran above.
-        run: npm publish --ignore-scripts --provenance --access public
+        env:
+          RELEASE_DIST_TAG: ${{ steps.version.outputs.distTag }}
+        run: npm publish --ignore-scripts --provenance --access public --tag "${RELEASE_DIST_TAG}"
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.gitTag }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
-          gh release create "${{ steps.version.outputs.tag }}" \
-            --verify-tag \
-            --title "${{ steps.version.outputs.tag }}" \
-            --generate-notes
+          args=(--verify-tag --title "${RELEASE_TAG}" --generate-notes)
+          if [ "${PRERELEASE}" = "true" ]; then
+            args+=(--prerelease --latest=false)
+          else
+            args+=(--latest)
+          fi
+          gh release create "${RELEASE_TAG}" "${args[@]}"

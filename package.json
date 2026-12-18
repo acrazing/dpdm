@@ -32,6 +32,7 @@
     "prepublishOnly": "npm run test -- --run && npm run typecheck && npm run build && npm run check:package",
     "start": "npm run clean && tsc -p tsconfig.build.json --watch",
     "test": "vitest",
+    "test:release": "node --test scripts/release-version.test.mjs",
     "typecheck": "tsc --noEmit",
     "demo": "node --import tsx ./src/bin/dpdm.ts ./example/index.js",
     "prepare": "husky"
