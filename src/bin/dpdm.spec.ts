@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -12,6 +12,122 @@ const fixture = path.join(
 );
 
 describe('CLI', () => {
+  it('filters dynamic file edges before checking package cycles', async () => {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'dpdm-package-cycles-'));
+    const files = {
+      'packages/a/package.json': JSON.stringify({ name: 'package-a' }),
+      'packages/b/package.json': JSON.stringify({ name: 'package-b' }),
+      'packages/a/src/one.ts': "import('../../b/src/one.ts');",
+      'packages/a/src/two.ts': "import '../../b/src/two.ts';",
+      'packages/a/src/three.ts': 'export const three = 3;',
+      'packages/b/src/one.ts': 'export const one = 1;',
+      'packages/b/src/two.ts': 'export const two = 2;',
+      'packages/b/src/three.ts': "import '../../a/src/three.ts';",
+    };
+    try {
+      for (const [name, source] of Object.entries(files)) {
+        const filename = path.join(cwd, name);
+        await mkdir(path.dirname(filename), { recursive: true });
+        await writeFile(filename, source);
+      }
+      const args = [
+        '--import',
+        'tsx',
+        cli,
+        '--cwd',
+        cwd,
+        '--no-progress',
+        '--no-tree',
+        '--no-warning',
+        '--group-by-package',
+        '--skip-dynamic-imports',
+        'circular',
+        '--exit-code',
+        'circular:7',
+        'packages/a/src/one.ts',
+        'packages/a/src/two.ts',
+        'packages/b/src/three.ts',
+      ];
+      await expect(execute(process.execPath, args)).rejects.toMatchObject({
+        code: 7,
+      });
+
+      await writeFile(
+        path.join(cwd, 'packages/a/src/two.ts'),
+        'export const two = 2;',
+      );
+      const { stdout } = await execute(process.execPath, args);
+      expect(stdout).toContain('no circular dependency was found');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['256', '-1', '1.5', 'Infinity'])(
+    'rejects invalid circular exit code %s before analyzing',
+    async (code) => {
+      await expect(
+        execute(process.execPath, [
+          '--import',
+          'tsx',
+          cli,
+          '--cwd',
+          fixture,
+          '--exit-code',
+          `circular:${code}`,
+          'packages/cycle-a/src/index.ts',
+        ]),
+      ).rejects.toMatchObject({
+        code: 1,
+        stdout: '',
+        stderr: expect.stringContaining(
+          'exit code should be an integer between 0 and 128',
+        ),
+      });
+    },
+  );
+
+  it('suppresses progress output when --no-progress is set', async () => {
+    const { stdout, stderr } = await execute(process.execPath, [
+      '--import',
+      'tsx',
+      cli,
+      '--cwd',
+      fixture,
+      '--no-progress',
+      '--no-tree',
+      '--no-warning',
+      '--no-circular',
+      'packages/shared/src/index.ts',
+    ]);
+    expect(stdout).toBe('');
+    expect(stderr).toBe('');
+  });
+
+  it.each([false, true])(
+    'honors ignored file edges when group-by-package=%s',
+    async (grouped) => {
+      const { stdout } = await execute(process.execPath, [
+        '--import',
+        'tsx',
+        cli,
+        '--cwd',
+        fixture,
+        '--no-progress',
+        '--no-tree',
+        '--no-warning',
+        '--exit-code',
+        'circular:7',
+        '--skip-imports',
+        'packages/cycle-a/src/index.ts:packages/cycle-b/src/index.ts',
+        ...(grouped ? ['--group-by-package'] : []),
+        '--',
+        'packages/cycle-a/src/index.ts',
+      ]);
+      expect(stdout).toContain('no circular dependency was found');
+    },
+  );
+
   it('writes formatted JSON output into missing parent directories', async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), 'dpdm-output-'));
     const filename = path.join(cwd, 'nested/output/result.json');

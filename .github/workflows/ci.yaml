@@ -2,13 +2,32 @@ name: CI
 
 on:
   push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
   test-and-build:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22.12.0
+          - os: ubuntu-latest
+            node: 24
+          - os: ubuntu-latest
+            node: 26
+          - os: windows-latest
+            node: 24
 
     steps:
       - name: Checkout
@@ -17,11 +36,23 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           package-manager-cache: false
 
-      - name: Enable Corepack
-        run: corepack enable
+      - name: Install Yarn
+        run: npm install --global yarn@1.22.22 --force
+
+      - name: Locate Yarn cache
+        id: yarn-cache
+        shell: bash
+        run: echo "path=$(yarn cache dir)" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Yarn packages
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.yarn-cache.outputs.path }}
+          key: ${{ runner.os }}-yarn-${{ hashFiles('yarn.lock') }}
+          restore-keys: ${{ runner.os }}-yarn-
 
       - name: Install dependencies
         run: yarn install --frozen-lockfile
@@ -34,3 +65,6 @@ jobs:
 
       - name: Build package
         run: yarn build
+
+      - name: Check package contents
+        run: yarn check:package

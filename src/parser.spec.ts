@@ -7,7 +7,11 @@ import fs from 'node:fs/promises';
 import os from 'os';
 import path from 'path';
 import { DependencyKind } from './consts.js';
-import { parseDependencyTree } from './parser.js';
+import { API } from 'typescript/async';
+import {
+  parseDependencyTree,
+  parseDependencyTreeWithEntries,
+} from './parser.js';
 import {
   groupCircularsByPackage,
   groupDependencyTreeByPackage,
@@ -36,6 +40,442 @@ async function withProject(
 
 describe('parser', () => {
   const fixture = path.join(import.meta.dirname, '../fixtures/parser/monorepo');
+
+  it.each(['mts', 'cts'])(
+    'parses .%s imports and removes type dependencies only when transforming',
+    async (extension) => {
+      await withProject(
+        {
+          [`src/entry.${extension}`]: [
+            `import type { Shape } from './types.${extension}';`,
+            `import { value } from './runtime.${extension}';`,
+            'export const result: Shape = value;',
+          ].join('\n'),
+          [`src/types.${extension}`]: 'export type Shape = number;',
+          [`src/runtime.${extension}`]: 'export const value = 1;',
+        },
+        async (cwd) => {
+          const entry = `src/entry.${extension}`;
+          const original = await parseDependencyTree(entry, { cwd });
+          expect(original[entry]?.map((dep) => dep.id)).toEqual([
+            `src/types.${extension}`,
+            `src/runtime.${extension}`,
+          ]);
+          const transformed = await parseDependencyTree(entry, {
+            cwd,
+            transform: true,
+          });
+          expect(transformed[entry]?.map((dep) => dep.id)).toEqual([
+            `src/runtime.${extension}`,
+          ]);
+        },
+      );
+    },
+  );
+
+  it('parses CommonJS files and keeps concrete glob entries distinct', async () => {
+    await withProject(
+      {
+        'entry.cjs': "require('./dependency.cjs');",
+        'dependency.cjs': 'module.exports = 1;',
+        'entry.mjs': "import './runtime.mjs';",
+        'entry.mts': "import './types.mts';",
+        'runtime.mjs': 'export const value = 1;',
+        'types.mts': 'export const value = 1;',
+      },
+      async (cwd) => {
+        const { tree, entries } = await parseDependencyTreeWithEntries(
+          ['entry.cjs', 'entry.mjs', 'entry.cjs'],
+          { cwd },
+        );
+        expect(entries).toEqual(['entry.cjs', 'entry.mjs']);
+        expect(tree['entry.cjs']).toMatchObject([
+          { kind: DependencyKind.CommonJS, id: 'dependency.cjs' },
+        ]);
+        expect(tree['entry.mjs']).toMatchObject([{ id: 'runtime.mjs' }]);
+        expect(tree['entry.mts']).toBeUndefined();
+      },
+    );
+  });
+
+  it.each([false, true])(
+    'resolves import and require exports with tsconfig=%s',
+    async (configured) => {
+      const files: Record<string, string> = {
+        'package.json': JSON.stringify({ type: 'module' }),
+        'src/esm.mjs': [
+          "import 'dual';",
+          "const required = require('dual');",
+          "const dynamic = import('dual');",
+        ].join('\n'),
+        'src/common.cjs': "require('dual'); import('dual');",
+        'node_modules/dual/package.json': JSON.stringify({
+          name: 'dual',
+          type: 'module',
+          exports: { import: './esm.js', require: './common.cjs' },
+        }),
+        'node_modules/dual/esm.js': 'export const value = 1;',
+        'node_modules/dual/common.cjs': 'module.exports = 1;',
+      };
+      if (configured) {
+        files['tsconfig.json'] = JSON.stringify({
+          compilerOptions: { module: 'nodenext', moduleResolution: 'nodenext' },
+        });
+      }
+      await withProject(files, async (cwd) => {
+        const tree = await parseDependencyTree(
+          ['src/esm.mjs', 'src/common.cjs'],
+          {
+            cwd,
+          },
+        );
+        expect(tree['src/esm.mjs']?.map((dep) => dep.id)).toEqual([
+          'node_modules/dual/esm.js',
+          'node_modules/dual/common.cjs',
+          'node_modules/dual/esm.js',
+        ]);
+        expect(tree['src/common.cjs']?.map((dep) => dep.id)).toEqual([
+          'node_modules/dual/common.cjs',
+          'node_modules/dual/esm.js',
+        ]);
+      });
+    },
+  );
+
+  it.each([
+    ['commonjs', undefined, 'common.cjs'],
+    ['esnext', undefined, 'esm.js'],
+    ['nodenext', 'module', 'esm.js'],
+    ['nodenext', 'commonjs', 'common.cjs'],
+    [undefined, undefined, 'esm.js'],
+  ])(
+    'uses module=%s and package type=%s for static TypeScript imports',
+    async (module, type, expected) => {
+      await withProject(
+        {
+          'package.json': JSON.stringify({ type }),
+          'tsconfig.json': JSON.stringify({
+            compilerOptions: {
+              module,
+              moduleResolution: module === 'nodenext' ? 'nodenext' : 'bundler',
+              target: 'es2023',
+            },
+          }),
+          'src/index.ts': "import 'dual';",
+          'node_modules/dual/package.json': JSON.stringify({
+            name: 'dual',
+            exports: { import: './esm.js', require: './common.cjs' },
+          }),
+          'node_modules/dual/esm.js': 'export const value = 1;',
+          'node_modules/dual/common.cjs': 'module.exports = 1;',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.ts', { cwd });
+          expect(tree['src/index.ts']).toMatchObject([
+            { id: `node_modules/dual/${expected}` },
+          ]);
+        },
+      );
+    },
+  );
+
+  it('uses require for compiled CommonJS dynamic imports and import for native CommonJS', async () => {
+    await withProject(
+      {
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: { module: 'commonjs', moduleResolution: 'nodenext' },
+        }),
+        'src/compiled.ts': "export const loaded = import('dual');",
+        'src/native.cjs': "const loaded = import('dual');",
+        'node_modules/dual/package.json': JSON.stringify({
+          name: 'dual',
+          exports: {
+            import: {
+              types: './types/import.d.mts',
+              default: './runtime/import.mjs',
+            },
+            require: {
+              types: './types/require.d.cts',
+              default: './runtime/require.cjs',
+            },
+          },
+        }),
+        'node_modules/dual/types/import.d.mts':
+          'export declare const value: number;',
+        'node_modules/dual/types/require.d.cts':
+          'export declare const value: number;',
+        'node_modules/dual/runtime/import.mjs': 'export const value = 1;',
+        'node_modules/dual/runtime/require.cjs': 'module.exports = 1;',
+      },
+      async (cwd) => {
+        const tree = await parseDependencyTree(
+          ['src/compiled.ts', 'src/native.cjs'],
+          { cwd },
+        );
+        expect(tree['src/compiled.ts']).toMatchObject([
+          { id: 'node_modules/dual/runtime/require.cjs' },
+        ]);
+        expect(tree['src/native.cjs']).toMatchObject([
+          { id: 'node_modules/dual/runtime/import.mjs' },
+        ]);
+      },
+    );
+  });
+
+  it.each([null, '../invalid.js'])(
+    'respects authoritative import export target %s instead of selecting require',
+    async (importTarget) => {
+      await withProject(
+        {
+          'package.json': JSON.stringify({ type: 'module' }),
+          'src/index.mjs': "import 'dual'; require('dual');",
+          'node_modules/dual/package.json': JSON.stringify({
+            name: 'dual',
+            exports: {
+              types: './types.d.ts',
+              import: importTarget,
+              require: './common.cjs',
+            },
+          }),
+          'node_modules/dual/types.d.ts': 'export declare const value: number;',
+          'node_modules/dual/types.js': 'module.exports = 1;',
+          'node_modules/dual/common.cjs': 'module.exports = 1;',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.mjs', { cwd });
+          expect(tree['src/index.mjs']?.map((dep) => dep.id)).toEqual([
+            null,
+            'node_modules/dual/common.cjs',
+          ]);
+        },
+      );
+    },
+  );
+
+  it('respects blocked import exports without a types condition', async () => {
+    await withProject(
+      {
+        'package.json': JSON.stringify({ type: 'module' }),
+        'src/index.mjs': "import 'dual'; require('dual');",
+        'node_modules/dual/package.json': JSON.stringify({
+          name: 'dual',
+          exports: { import: null, require: './common.cjs' },
+        }),
+        'node_modules/dual/common.cjs': 'module.exports = 1;',
+      },
+      async (cwd) => {
+        const tree = await parseDependencyTree('src/index.mjs', { cwd });
+        expect(tree['src/index.mjs']?.map((dep) => dep.id)).toEqual([
+          null,
+          'node_modules/dual/common.cjs',
+        ]);
+      },
+    );
+  });
+
+  it.each([
+    { module: 'commonjs' },
+    {
+      module: 'nodenext',
+      moduleResolution: 'nodenext',
+      resolvePackageJsonExports: false,
+    },
+  ])(
+    'keeps legacy runtime main when exports are disabled: %j',
+    async (compilerOptions) => {
+      await withProject(
+        {
+          'tsconfig.json': JSON.stringify({ compilerOptions }),
+          'src/index.ts': "import 'legacy';",
+          'node_modules/legacy/package.json': JSON.stringify({
+            name: 'legacy',
+            types: './types/index.d.ts',
+            main: './legacy.js',
+            exports: { types: './types/index.d.ts', default: './modern.js' },
+          }),
+          'node_modules/legacy/types/index.d.ts':
+            'export declare const value: number;',
+          'node_modules/legacy/types/index.js': 'module.exports = 1;',
+          'node_modules/legacy/legacy.js': 'module.exports = 1;',
+          'node_modules/legacy/modern.js': 'module.exports = 2;',
+        },
+        async (cwd) => {
+          const tree = await parseDependencyTree('src/index.ts', { cwd });
+          expect(tree['src/index.ts']).toMatchObject([
+            { id: 'node_modules/legacy/legacy.js' },
+          ]);
+        },
+      );
+    },
+  );
+
+  it('resolves types-first exports and patterns without executing runtime modules', async () => {
+    await withProject(
+      {
+        'package.json': JSON.stringify({ type: 'module' }),
+        'src/index.mjs':
+          "import 'dual'; require('dual'); import 'dual/feature/extra';",
+        'node_modules/dual/package.json': JSON.stringify({
+          name: 'dual',
+          exports: {
+            '.': [
+              {
+                import: {
+                  types: './types/import.d.mts',
+                  default: './runtime/import.mjs',
+                },
+                require: {
+                  types: './types/require.d.cts',
+                  default: './runtime/require.cjs',
+                },
+              },
+            ],
+            './feature/*': {
+              types: './types/*.d.mts',
+              default: './runtime/*.mjs',
+            },
+          },
+        }),
+        'node_modules/dual/types/import.d.mts':
+          'export declare const value: number;',
+        'node_modules/dual/types/require.d.cts':
+          'export declare const value: number;',
+        'node_modules/dual/types/extra.d.mts':
+          'export declare const value: number;',
+        'node_modules/dual/runtime/import.mjs':
+          "throw new Error('must not execute import');",
+        'node_modules/dual/runtime/require.cjs':
+          "throw new Error('must not execute require');",
+        'node_modules/dual/runtime/extra.mjs':
+          "throw new Error('must not execute pattern');",
+      },
+      async (cwd) => {
+        const tree = await parseDependencyTree('src/index.mjs', { cwd });
+        expect(tree['src/index.mjs']?.map((dep) => dep.id)).toEqual([
+          'node_modules/dual/runtime/import.mjs',
+          'node_modules/dual/runtime/require.cjs',
+          'node_modules/dual/runtime/extra.mjs',
+        ]);
+      },
+    );
+  });
+
+  it('applies configured conditions to runtime exports and package self references', async () => {
+    await withProject(
+      {
+        'package.json': JSON.stringify({
+          name: 'self',
+          type: 'module',
+          exports: {
+            types: './types/index.d.mts',
+            default: './runtime/self.mjs',
+          },
+          imports: {
+            '#local': {
+              types: './types/index.d.mts',
+              default: './runtime/local.mjs',
+            },
+          },
+        }),
+        'tsconfig.json': JSON.stringify({
+          compilerOptions: {
+            module: 'nodenext',
+            moduleResolution: 'nodenext',
+            customConditions: ['development'],
+          },
+        }),
+        'src/index.mjs': "import 'dual'; import 'self'; import '#local';",
+        'types/index.d.mts': 'export declare const value: number;',
+        'runtime/self.mjs': 'export const value = 1;',
+        'runtime/local.mjs': 'export const value = 1;',
+        'node_modules/dual/package.json': JSON.stringify({
+          name: 'dual',
+          exports: {
+            development: {
+              types: './types/development.d.mts',
+              default: './runtime/development.mjs',
+            },
+            default: './runtime/production.mjs',
+          },
+        }),
+        'node_modules/dual/types/development.d.mts':
+          'export declare const value: number;',
+        'node_modules/dual/runtime/development.mjs': 'export const value = 1;',
+        'node_modules/dual/runtime/production.mjs': 'export const value = 1;',
+      },
+      async (cwd) => {
+        const tree = await parseDependencyTree('src/index.mjs', { cwd });
+        expect(tree['src/index.mjs']?.map((dep) => dep.id)).toEqual([
+          'node_modules/dual/runtime/development.mjs',
+          'runtime/self.mjs',
+          'runtime/local.mjs',
+        ]);
+      },
+    );
+  });
+
+  it('matches stateful include and exclude patterns without changing caller state', async () => {
+    await withProject(
+      {
+        'src/a.ts': "import './shared';",
+        'src/b.ts': "import './shared';",
+        'src/shared.ts': 'export const value = 1;',
+      },
+      async (cwd) => {
+        const include = /src/g;
+        const exclude = /missing/g;
+        include.lastIndex = 2;
+        exclude.lastIndex = 3;
+        const tree = await parseDependencyTree(['src/a.ts', 'src/b.ts'], {
+          cwd,
+          include,
+          exclude,
+        });
+        expect(Object.keys(tree).sort()).toEqual([
+          'src/a.ts',
+          'src/b.ts',
+          'src/shared.ts',
+        ]);
+        expect(include.lastIndex).toBe(2);
+        expect(exclude.lastIndex).toBe(3);
+      },
+    );
+  });
+
+  it('reuses same-mode resolutions within one analysis without caching across analyses', async () => {
+    await withProject(
+      {
+        'package.json': JSON.stringify({ type: 'module' }),
+        'src/index.mjs': "import './a.mjs'; import './b.mjs';",
+        'src/a.mjs': "import './shared.mjs';",
+        'src/b.mjs': "import './shared.mjs';",
+        'src/shared.mjs': 'export const value = 1;',
+      },
+      async (cwd) => {
+        let sharedResolutions = 0;
+        const createResolver = API.prototype.createModuleResolver;
+        const spy = vi
+          .spyOn(API.prototype, 'createModuleResolver')
+          .mockImplementation(async function (this: API, ...args) {
+            const resolver = await createResolver.apply(this, args);
+            const resolve = resolver.resolveModuleName;
+            resolver.resolveModuleName = async (...request) => {
+              if (request[0] === './shared.mjs') sharedResolutions++;
+              return resolve.apply(resolver, request);
+            };
+            return resolver;
+          });
+        try {
+          await parseDependencyTree('src/index.mjs', { cwd });
+          expect(sharedResolutions).toBe(1);
+          await parseDependencyTree('src/index.mjs', { cwd });
+          expect(sharedResolutions).toBe(2);
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
+  });
 
   it('should parse relative entries from a custom cwd', async () => {
     const tree = await parseDependencyTree('packages/shared/src/index.ts', {

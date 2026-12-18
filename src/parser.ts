@@ -4,6 +4,7 @@
  */
 
 import { decode } from '@jridgewell/sourcemap-codec';
+import { isBuiltin } from 'node:module';
 import { statSync } from 'node:fs';
 import path from 'path';
 import {
@@ -32,20 +33,33 @@ import {
   type RawCompilerOptions,
 } from 'typescript/async';
 import { DependencyKind } from './consts.js';
+import { readJsonSync } from './json.js';
+import { resolveRuntimeModule } from './runtime-resolver.js';
 import { Dependency, DependencyTree, ParseOptions } from './types.js';
 import {
   globFiles,
   normalizeOptions,
+  relativePath,
   Resolver,
   shortenTree,
   simpleResolver,
+  testRegExp,
 } from './utils.js';
 
 type ModuleResolver = Awaited<ReturnType<API['createModuleResolver']>>;
 
 interface TsConfigProject {
   dir: string;
+  options: RawCompilerOptions;
   resolver: ModuleResolver;
+}
+
+type ResolutionMode = 'import' | 'require';
+
+interface DependencyResolver {
+  resolve: Resolver;
+  getFileMode: (filename: string) => Promise<ResolutionMode>;
+  getDynamicMode: (filename: string) => Promise<ResolutionMode>;
 }
 
 function getResolverOptions(options: RawCompilerOptions): RawCompilerOptions {
@@ -112,11 +126,10 @@ async function loadTsConfigProjects(
       config,
       { configDirectory: dir },
     );
-    const resolver = await api.createModuleResolver(
-      getResolverOptions(options),
-    );
+    const resolverOptions = getResolverOptions(options);
+    const resolver = await api.createModuleResolver(resolverOptions);
     resolvers.add(resolver);
-    projects.push({ dir, resolver });
+    projects.push({ dir, options: resolverOptions, resolver });
 
     for (const reference of projectReferences ?? []) {
       await visit(resolveReferenceTsConfig(dir, reference.path));
@@ -129,107 +142,298 @@ async function loadTsConfigProjects(
 
 function isInsidePath(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
-  return relative === '' || (!!relative && !relative.startsWith('..'));
+  return (
+    !path.isAbsolute(relative) &&
+    relative !== '..' &&
+    !relative.startsWith('..' + path.sep)
+  );
 }
 
 function findProjectForContext(
   projects: TsConfigProject[],
   context: string,
 ): TsConfigProject {
-  return (
-    projects
-      .filter((project) => isInsidePath(project.dir, context))
-      .sort((a, b) => b.dir.length - a.dir.length)[0] || projects[0]
-  );
+  let selected: TsConfigProject | undefined;
+  for (const project of projects) {
+    if (
+      isInsidePath(project.dir, context) &&
+      (!selected || project.dir.length > selected.dir.length)
+    ) {
+      selected = project;
+    }
+  }
+  return selected || projects[0];
 }
 
-function findNearestTsConfig(context: string): string | null {
+function findNearestTsConfig(
+  context: string,
+  cache: Map<string, string | null>,
+): string | null {
   let current = context;
-
+  const visited: string[] = [];
+  let result: string | null = null;
   while (true) {
+    if (cache.has(current)) {
+      result = cache.get(current)!;
+      break;
+    }
+    visited.push(current);
     const tsconfig = path.join(current, 'tsconfig.json');
     try {
       if (statSync(tsconfig).isFile()) {
-        return tsconfig;
+        result = tsconfig;
+        break;
       }
     } catch {}
-
     const parent = path.dirname(current);
     if (parent === current) {
-      return null;
+      break;
     }
     current = parent;
   }
+  for (const dir of visited) {
+    cache.set(dir, result);
+  }
+  return result;
 }
 
 function createTsConfigResolver(
   options: ParseOptions,
   api: API,
   resolvers: Set<ModuleResolver>,
-): Resolver {
+): DependencyResolver {
   const projectCache = new Map<string, Promise<TsConfigProject[]>>();
+  const contextProjectCache = new Map<string, Promise<TsConfigProject>>();
   const nearestTsConfigCache = new Map<string, string | null>();
+  const packageModeCache = new Map<string, ResolutionMode>();
+  const resolutionCache = new Map<string, Promise<string | null>>();
+  let defaultProject: Promise<TsConfigProject> | undefined;
 
-  function getProjects(
-    context: string,
-  ): Promise<TsConfigProject[]> | undefined {
-    const tsconfig =
-      options.tsconfig ||
-      (() => {
-        const cached = nearestTsConfigCache.get(context);
-        if (cached !== void 0) {
-          return cached;
+  async function getProject(context: string): Promise<TsConfigProject> {
+    let selected = contextProjectCache.get(context);
+    if (!selected) {
+      selected = (async () => {
+        const tsconfig =
+          options.tsconfig ||
+          findNearestTsConfig(context, nearestTsConfigCache);
+        if (!tsconfig) {
+          defaultProject ??= (async () => {
+            const compilerOptions = {
+              module: ModuleKind.NodeNext,
+              moduleResolution: ModuleResolutionKind.NodeNext,
+              allowJs: true,
+            };
+            const resolver = await api.createModuleResolver(compilerOptions);
+            resolvers.add(resolver);
+            return { dir: options.cwd, options: compilerOptions, resolver };
+          })();
+          return defaultProject;
         }
-        const nearest = findNearestTsConfig(context);
-        nearestTsConfigCache.set(context, nearest);
-        return nearest;
+        let projects = projectCache.get(tsconfig);
+        if (!projects) {
+          projects = loadTsConfigProjects(tsconfig, api, resolvers);
+          projectCache.set(tsconfig, projects);
+        }
+        return findProjectForContext(await projects, context);
       })();
-
-    if (!tsconfig) {
-      return undefined;
+      contextProjectCache.set(context, selected);
     }
-    let projects = projectCache.get(tsconfig);
-    if (!projects) {
-      projects = loadTsConfigProjects(tsconfig, api, resolvers);
-      projectCache.set(tsconfig, projects);
-    }
-    return projects;
+    return selected;
   }
 
-  return async (context, request, extensions) => {
-    const projects = await getProjects(context);
-    if (projects) {
-      const project = findProjectForContext(projects, context);
-      const { resolvedModule } = await project.resolver.resolveModuleName(
+  function getPackageMode(context: string): ResolutionMode {
+    const visited: string[] = [];
+    let current = context;
+    let mode: ResolutionMode = 'require';
+    while (true) {
+      const cached = packageModeCache.get(current);
+      if (cached) {
+        mode = cached;
+        break;
+      }
+      visited.push(current);
+      try {
+        mode =
+          readJsonSync(path.join(current, 'package.json')).type === 'module'
+            ? 'import'
+            : 'require';
+        break;
+      } catch {}
+      const parent = path.dirname(current);
+      if (parent === current || path.basename(current) === 'node_modules') {
+        break;
+      }
+      current = parent;
+    }
+    for (const dir of visited) {
+      packageModeCache.set(dir, mode);
+    }
+    return mode;
+  }
+
+  async function getFileMode(filename: string): Promise<ResolutionMode> {
+    const extension = path.extname(filename);
+    if (extension === '.mts' || extension === '.mjs') {
+      return 'import';
+    }
+    if (extension === '.cts' || extension === '.cjs') {
+      return 'require';
+    }
+    const project = await getProject(path.dirname(filename));
+    const module = project.options.module;
+    if (module === ModuleKind.CommonJS) {
+      return 'require';
+    }
+    if (
+      module === undefined &&
+      project.options.resolvePackageJsonExports !== false &&
+      (project.options.moduleResolution === ModuleResolutionKind.Bundler ||
+        (project.options.target !== undefined &&
+          project.options.target >= ScriptTarget.ES2015))
+    ) {
+      return 'import';
+    }
+    if (
+      module !== undefined &&
+      module !== ModuleKind.Node20 &&
+      module !== ModuleKind.NodeNext
+    ) {
+      return 'import';
+    }
+    return getPackageMode(path.dirname(filename));
+  }
+
+  async function resolve(
+    context: string,
+    request: string,
+    extensions: string[],
+    mode?: ResolutionMode,
+  ): Promise<string | null> {
+    if (isBuiltin(request)) {
+      return request;
+    }
+    // Entry globs already identify concrete files; do not substitute .mts for .mjs.
+    if (mode === undefined && path.isAbsolute(request)) {
+      return simpleResolver(context, request, extensions);
+    }
+    const project = await getProject(context);
+    const { resolvedModule } = await project.resolver.resolveModuleName(
+      request,
+      context,
+      mode === 'import' ? ModuleKind.ESNext : ModuleKind.CommonJS,
+    );
+    const filename = resolvedModule?.resolvedFileName;
+    const declaration = filename?.match(/\.d\.(ts|mts|cts)$/);
+    if (filename && !declaration) {
+      return filename;
+    }
+    const usePackageMaps = request.startsWith('#')
+      ? project.options.resolvePackageJsonImports !== false
+      : project.options.resolvePackageJsonExports !== false;
+    if (
+      usePackageMaps &&
+      (declaration ||
+        (!filename && !path.isAbsolute(request) && !request.startsWith('.')))
+    ) {
+      const exported = await resolveRuntimeModule(
         request,
         context,
+        mode ?? 'require',
+        project.options.customConditions,
       );
-      const filename = resolvedModule?.resolvedFileName;
-      const declarationExtension = '.d.ts';
-      if (filename && !filename.endsWith(declarationExtension)) {
-        return filename;
+      if (exported !== undefined) {
+        return exported;
       }
-      const fallback = await simpleResolver(context, request, extensions);
-      if (fallback === null && filename) {
-        return simpleResolver(
-          context,
-          filename.slice(0, -declarationExtension.length),
-          extensions,
-        );
-      }
-      return fallback;
     }
+    if (filename && declaration) {
+      if (!usePackageMaps && resolvedModule?.isExternalLibraryImport) {
+        // Legacy resolution deliberately ignores package exports, including
+        // when only its declaration was selected by the native resolver.
+        let dir = path.dirname(filename);
+        while (true) {
+          try {
+            const pkg = readJsonSync(path.join(dir, 'package.json'));
+            const main = pkg.module || pkg.main;
+            if (typeof main === 'string') {
+              const legacy = await simpleResolver(
+                context,
+                path.resolve(dir, main),
+                extensions,
+                mode,
+              );
+              if (legacy) {
+                return legacy;
+              }
+            }
+            break;
+          } catch {}
+          const parent = path.dirname(dir);
+          if (parent === dir) {
+            break;
+          }
+          dir = parent;
+        }
+      }
+      const runtimeExtension =
+        declaration[1] === 'mts'
+          ? '.mjs'
+          : declaration[1] === 'cts'
+            ? '.cjs'
+            : '.js';
+      const runtime = await simpleResolver(
+        context,
+        filename.slice(0, -declaration[0].length) + runtimeExtension,
+        extensions,
+      );
+      if (runtime) {
+        return runtime;
+      }
+    }
+    const fallback = await simpleResolver(context, request, extensions, mode);
+    if (fallback === null && filename && declaration) {
+      return simpleResolver(
+        context,
+        filename.slice(0, -declaration[0].length),
+        extensions,
+        mode,
+      );
+    }
+    return fallback;
+  }
 
-    return simpleResolver(context, request, extensions);
+  return {
+    getFileMode,
+    async getDynamicMode(filename) {
+      if (['.ts', '.tsx', '.mts', '.cts'].includes(path.extname(filename))) {
+        const project = await getProject(path.dirname(filename));
+        if (project.options.module === ModuleKind.CommonJS) {
+          return 'require';
+        }
+      }
+      return 'import';
+    },
+    resolve: (context, request, extensions, mode) => {
+      const key = JSON.stringify([context, request, extensions, mode]);
+      let result = resolutionCache.get(key);
+      if (!result) {
+        result = resolve(context, request, extensions, mode);
+        resolutionCache.set(key, result);
+      }
+      return result;
+    },
   };
 }
 
-type DependencyRequest = Pick<Dependency, 'request' | 'kind'>;
+type DependencyRequest = Pick<Dependency, 'request' | 'kind'> & {
+  mode?: ResolutionMode;
+};
 type LocatedDependencyRequest = DependencyRequest & { position: number };
 
 function collectDependencyRequests(
   source: SourceFile,
   skipDynamicImports: boolean,
+  fileMode: ResolutionMode,
+  dynamicMode: ResolutionMode,
 ): LocatedDependencyRequest[] {
   const requests: LocatedDependencyRequest[] = [];
 
@@ -299,6 +503,12 @@ function collectDependencyRequests(
       requests.push({
         request: specifier.text,
         kind,
+        mode:
+          kind === DependencyKind.CommonJS
+            ? 'require'
+            : kind === DependencyKind.DynamicImport
+              ? dynamicMode
+              : fileMode,
         position: specifier.getStart(source),
       });
     }
@@ -353,7 +563,12 @@ async function readDependencyRequests(
   id: string,
   options: ParseOptions,
   api: API,
+  resolver: DependencyResolver,
 ): Promise<DependencyRequest[]> {
+  const [fileMode, dynamicMode] = await Promise.all([
+    resolver.getFileMode(id),
+    resolver.getDynamicMode(id),
+  ]);
   const parsed = await api.createSourceFileFromFile(id, {
     scriptKind: ScriptKind.TSX,
   });
@@ -362,12 +577,14 @@ async function readDependencyRequests(
     const requests = collectDependencyRequests(
       sourceFile,
       options.skipDynamicImports,
+      fileMode,
+      dynamicMode,
     );
     const ext = path.extname(id);
     if (
       requests.length &&
       options.transform &&
-      (ext === '.ts' || ext === '.tsx')
+      ['.ts', '.tsx', '.mts', '.cts'].includes(ext)
     ) {
       return await filterEmittedRequests(sourceFile, requests, api);
     }
@@ -392,14 +609,15 @@ async function parseTreeRecursive(
   request: string,
   options: ParseOptions,
   output: DependencyTree,
-  resolve: Resolver,
+  resolver: DependencyResolver,
   api: API,
+  mode?: ResolutionMode,
 ): Promise<string | null> {
-  const id = await resolve(context, request, options.extensions);
-  if (!id || output[id]) {
+  const id = await resolver.resolve(context, request, options.extensions, mode);
+  if (!id || Object.hasOwn(output, id)) {
     return id;
   }
-  if (!options.include.test(id) || options.exclude.test(id)) {
+  if (!testRegExp(options.include, id) || testRegExp(options.exclude, id)) {
     output[id] = null;
     return id;
   }
@@ -410,16 +628,17 @@ async function parseTreeRecursive(
   options.onProgress('start', id);
   const dependencies: Dependency[] = (output[id] = []);
   const newContext = path.dirname(id);
-  const requests = await readDependencyRequests(id, options, api);
-  const jobs = requests.map(({ request, kind }) => {
+  const requests = await readDependencyRequests(id, options, api, resolver);
+  const jobs = requests.map(({ request, kind, mode }) => {
     dependencies.push({ issuer: id, request, kind, id: null });
     return parseTreeRecursive(
       newContext,
       request,
       options,
       output,
-      resolve,
+      resolver,
       api,
+      mode,
     );
   });
   try {
@@ -439,17 +658,24 @@ export async function parseDependencyTree(
   entries: string[] | string,
   options: Partial<ParseOptions>,
 ): Promise<DependencyTree> {
-  if (!Array.isArray(entries)) {
-    entries = [entries];
-  }
+  return (await parseDependencyTreeWithEntries(entries, options)).tree;
+}
+
+/** @internal Reuse the resolved roots when the CLI presents the analysis. */
+export async function parseDependencyTreeWithEntries(
+  entries: string[] | string,
+  options: Partial<ParseOptions>,
+): Promise<{ tree: DependencyTree; entries: string[] }> {
+  const patterns = Array.isArray(entries) ? entries : [entries];
   const output: DependencyTree = {};
   const fullOptions = normalizeOptions(options);
   const api = new API();
   const resolvers = new Set<ModuleResolver>();
-  const resolve = createTsConfigResolver(fullOptions, api, resolvers);
+  const resolver = createTsConfigResolver(fullOptions, api, resolvers);
+  let roots: (string | null)[][];
   try {
-    await finishJobs(
-      entries.map(async (entry) => {
+    roots = await finishJobs(
+      patterns.map(async (entry) => {
         const matches = await globFiles(entry, fullOptions.cwd);
         return finishJobs(
           matches.map((filename) =>
@@ -458,7 +684,7 @@ export async function parseDependencyTree(
               path.resolve(fullOptions.cwd, filename),
               fullOptions,
               output,
-              resolve,
+              resolver,
               api,
             ),
           ),
@@ -472,8 +698,15 @@ export async function parseDependencyTree(
       await api.close();
     }
   }
-  if (fullOptions.context) {
-    return shortenTree(fullOptions.context, output);
-  }
-  return output;
+  const resolvedEntries = [
+    ...new Set(roots.flat().filter((id) => id !== null)),
+  ];
+  return {
+    tree: fullOptions.context
+      ? shortenTree(fullOptions.context, output)
+      : output,
+    entries: fullOptions.context
+      ? resolvedEntries.map((id) => relativePath(fullOptions.context, id))
+      : resolvedEntries,
+  };
 }

@@ -18,17 +18,19 @@
   "files": [
     "assets/",
     "lib/",
-    "src/"
+    "src/",
+    "!**/*.spec.*"
   ],
   "bin": {
     "dpdm": "lib/bin/dpdm.js"
   },
   "sideEffects": false,
   "scripts": {
-    "build": "npm run clean && tsc",
-    "clean": "rm -rf lib",
-    "prepublishOnly": "npm run test -- --run && npm run build",
-    "start": "npm run clean && tsc --watch",
+    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\"",
+    "check:package": "node scripts/check-package.mjs",
+    "prepublishOnly": "npm run test -- --run && npm run typecheck && npm run build && npm run check:package",
+    "start": "npm run clean && tsc -p tsconfig.build.json --watch",
     "test": "vitest",
     "typecheck": "tsc --noEmit",
     "demo": "node --import tsx ./src/bin/dpdm.ts ./example/index.js",

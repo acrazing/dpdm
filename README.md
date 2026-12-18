@@ -138,6 +138,10 @@ Requires Node.js 22.12.0 or later.
     `dpdm.config.js`, or `dpdm.config.json` in the working directory. CLI
     options override config file values.
 
+    `.mts` configs use ESM, including `import.meta.url` and top-level `await`.
+    `.ts` configs follow the nearest `package.json` `type` field; `.cts`
+    configs use CommonJS and support `require`, `__filename`, and `__dirname`.
+
 11. Ignore imports from source comments:
 
     ```typescript
@@ -172,9 +176,9 @@ Options:
       --cwd                       the working directory used to match files and resolve relative
                                   paths, default is current directory                       [string]
       --extensions, --ext         comma separated extensions to resolve
-                                                  [string] [default: ".ts,.tsx,.mjs,.js,.jsx,.json"]
+                                                  [string] [default: ".ts,.tsx,.mts,.cts,.mjs,.cjs,.js,.jsx,.json"]
       --js                        comma separated extensions indicate the file is js like
-                                                        [string] [default: ".ts,.tsx,.mjs,.js,.jsx"]
+                                                        [string] [default: ".ts,.tsx,.mts,.cts,.mjs,.cjs,.js,.jsx"]
       --include                   included filenames regexp in string, default includes all files
                                                                             [string] [default: ".*"]
       --exclude                   excluded filenames regexp in string, set as empty string to

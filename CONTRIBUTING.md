@@ -3,6 +3,7 @@
 Thanks for helping improve dpdm.
 
 Use an up-to-date Node.js 24 release for local development to match CI.
+CI also checks the minimum supported Node.js 22.12.0, Node.js 26, and Windows.
 
 ## Maintenance Standards
 
@@ -15,7 +16,12 @@ Use an up-to-date Node.js 24 release for local development to match CI.
   npm run test -- --run
   npm run typecheck
   npm run build
+  npm run check:package
   ```
+
+- Production builds use `tsconfig.build.json` and omit tests. Keep test files in
+  `src` so `npm run typecheck` still checks them. Published runtime sources are
+  included for source maps; tests are excluded from the package.
 
 - Run Prettier for touched files, or verify formatting with:
 
@@ -38,6 +44,8 @@ green. Choose the version bump type (`patch`, `minor`, or `major`) according to
 the rules above. The workflow runs tests, checks types, builds the package,
 bumps the version, creates a tag, publishes to npm with provenance, and creates
 a GitHub release.
+The workflow runs validation once before publishing. Direct `npm publish`
+continues to run the `prepublishOnly` checks.
 
 Close issues only after the fix has landed on the default branch. For released
 fixes or features, include the released version in the closing comment.

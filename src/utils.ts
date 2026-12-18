@@ -7,7 +7,7 @@ import { statSync, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import chalk from 'chalk';
 import * as G from 'glob';
-import { builtinModules, createRequire } from 'module';
+import { createRequire, isBuiltin } from 'node:module';
 import path from 'path';
 import { DependencyKind } from './consts.js';
 import { readJson, readJsonSync } from './json.js';
@@ -18,9 +18,20 @@ import {
   WarningOptions,
 } from './types.js';
 
-const allBuiltins = new Set(builtinModules);
-
 export type SkippedImport = readonly [string, string];
+
+export function testRegExp(regexp: RegExp, value: string): boolean {
+  if (!regexp.global && !regexp.sticky) {
+    return regexp.test(value);
+  }
+  const lastIndex = regexp.lastIndex;
+  try {
+    regexp.lastIndex = 0;
+    return regexp.test(value);
+  } finally {
+    regexp.lastIndex = lastIndex;
+  }
+}
 
 function createSkippedImportsRegExp(
   skipImports: readonly SkippedImport[],
@@ -36,8 +47,19 @@ function createSkippedImportsRegExp(
 export const defaultOptions: ParseOptions = {
   cwd: process.cwd(),
   context: process.cwd(),
-  extensions: ['', '.ts', '.tsx', '.mjs', '.js', '.jsx', '.json'],
-  js: ['.ts', '.tsx', '.mjs', '.js', '.jsx'],
+  extensions: [
+    '',
+    '.ts',
+    '.tsx',
+    '.mts',
+    '.cts',
+    '.mjs',
+    '.cjs',
+    '.js',
+    '.jsx',
+    '.json',
+  ],
+  js: ['.ts', '.tsx', '.mts', '.cts', '.mjs', '.cjs', '.js', '.jsx'],
   include: /.*/,
   exclude: /node_modules/,
   tsconfig: void 0,
@@ -53,6 +75,8 @@ export const defaultWarningOptions: WarningOptions = {
 
 export function normalizeOptions(options: Partial<ParseOptions>): ParseOptions {
   const newOptions = { ...defaultOptions, ...options };
+  newOptions.extensions = [...newOptions.extensions];
+  newOptions.js = [...newOptions.js];
   newOptions.cwd = path.resolve(options.cwd || process.cwd());
   newOptions.context = path.resolve(newOptions.cwd, options.context || '.');
   if (newOptions.extensions.indexOf('') < 0) {
@@ -112,6 +136,7 @@ export type Resolver = (
   context: string,
   request: string,
   extensions: string[],
+  mode?: 'import' | 'require',
 ) => Promise<string | null>;
 
 export const simpleResolver: Resolver = async (
@@ -140,20 +165,27 @@ export const simpleResolver: Resolver = async (
   return null;
 };
 
+export function relativePath(context: string, filename: string): string {
+  return path.relative(context, filename).split(path.sep).join('/');
+}
+
 export function shortenTree(
   context: string,
   tree: DependencyTree,
 ): DependencyTree {
   const output: DependencyTree = {};
   for (const key in tree) {
-    const shortKey = path.relative(context, key);
+    const shortKey = isBuiltin(key) ? key : relativePath(context, key);
     output[shortKey] = tree[key]
       ? tree[key]!.map(
           (item) =>
             ({
               ...item,
               issuer: shortKey,
-              id: item.id === null ? null : path.relative(context, item.id),
+              id:
+                item.id === null || isBuiltin(item.id)
+                  ? item.id
+                  : relativePath(context, item.id),
             }) as Dependency,
         )
       : null;
@@ -177,48 +209,64 @@ function getPackageNameFromPath(
   id: string,
   cache: Map<string, string | null>,
 ): string | null {
-  if (allBuiltins.has(id)) {
+  if (isBuiltin(id)) {
     return id;
   }
   const fullPath = path.isAbsolute(id) ? id : path.resolve(context, id);
   let current = path.extname(fullPath) ? path.dirname(fullPath) : fullPath;
   const root = path.parse(current).root;
+  const visited: string[] = [];
+
+  function remember(name: string | null): string | null {
+    for (const dir of visited) {
+      cache.set(dir, name);
+    }
+    return name;
+  }
 
   while (true) {
     const cached = cache.get(current);
     if (cached !== void 0) {
-      return cached;
+      return remember(cached);
     }
+    visited.push(current);
 
     try {
       const pkg = readJsonSync(path.join(current, 'package.json'));
       const name =
         typeof pkg.name === 'string' && pkg.name
           ? pkg.name
-          : path.relative(context, current) || path.basename(current);
-      cache.set(current, name);
-      return name;
+          : relativePath(context, current) || path.basename(current);
+      return remember(name);
     } catch {}
 
     if (current === root) {
-      cache.set(current, null);
-      return null;
+      return remember(null);
     }
     current = path.dirname(current);
   }
 }
 
 export function getPackageName(context: string, id: string): string | null {
-  return getPackageNameFromPath(context, id, new Map());
+  return createPackageNameResolver(context)(id);
+}
+
+export type PackageNameResolver = (id: string) => string | null;
+
+export function createPackageNameResolver(
+  context: string,
+): PackageNameResolver {
+  const cache = new Map<string, string | null>();
+  return (id) => getPackageNameFromPath(context, id, cache);
 }
 
 export function groupDependencyTreeByPackage(
   tree: DependencyTree,
   context: string,
+  resolvePackage = createPackageNameResolver(context),
 ): DependencyTree {
   const packages: Record<string, Dependency[] | null> = {};
-  const edges: Record<string, Set<string>> = {};
-  const cache = new Map<string, string | null>();
+  const edges: Record<string, Map<string, Dependency>> = {};
 
   function ensurePackage(id: string, ignored = false) {
     if (!(id in packages)) {
@@ -229,7 +277,7 @@ export function groupDependencyTreeByPackage(
   }
 
   for (const id in tree) {
-    const issuerPackage = getPackageNameFromPath(context, id, cache) || id;
+    const issuerPackage = resolvePackage(id) || id;
     const deps = tree[id];
     ensurePackage(issuerPackage, deps === null);
     if (!deps) {
@@ -238,7 +286,7 @@ export function groupDependencyTreeByPackage(
 
     for (const dep of deps) {
       const dependencyPackage = dep.id
-        ? getPackageNameFromPath(context, dep.id, cache)
+        ? resolvePackage(dep.id)
         : getPackageNameFromRequest(dep.request);
       if (!dependencyPackage || dependencyPackage === issuerPackage) {
         continue;
@@ -246,17 +294,26 @@ export function groupDependencyTreeByPackage(
 
       ensurePackage(dependencyPackage, dep.id ? tree[dep.id] === null : false);
       const edgeSet = (edges[issuerPackage] =
-        edges[issuerPackage] || new Set());
-      if (edgeSet.has(dependencyPackage)) {
+        edges[issuerPackage] || new Map());
+      const existing = edgeSet.get(dependencyPackage);
+      if (existing) {
+        if (
+          existing.kind === DependencyKind.DynamicImport &&
+          dep.kind !== DependencyKind.DynamicImport
+        ) {
+          existing.kind = dep.kind;
+          existing.request = dep.request;
+        }
         continue;
       }
-      edgeSet.add(dependencyPackage);
-      (packages[issuerPackage] as Dependency[]).push({
+      const edge = {
         issuer: issuerPackage,
         request: dep.request,
         kind: dep.kind,
         id: dependencyPackage,
-      });
+      };
+      edgeSet.set(dependencyPackage, edge);
+      (packages[issuerPackage] as Dependency[]).push(edge);
     }
   }
 
@@ -269,12 +326,12 @@ export function groupDependencyTreeByPackage(
 export function groupEntriesByPackage(
   entries: string[],
   context: string,
+  resolvePackage = createPackageNameResolver(context),
 ): string[] {
   const output: string[] = [];
   const seen = new Set<string>();
-  const cache = new Map<string, string | null>();
   for (const entry of entries) {
-    const id = getPackageNameFromPath(context, entry, cache) || entry;
+    const id = resolvePackage(entry) || entry;
     if (!seen.has(id)) {
       output.push(id);
       seen.add(id);
@@ -309,19 +366,37 @@ export function uniqueCirculars(circulars: string[][]): string[][] {
 export function groupCircularsByPackage(
   circulars: string[][],
   context: string,
+  resolvePackage = createPackageNameResolver(context),
 ): string[][] {
-  const cache = new Map<string, string | null>();
   return uniqueCirculars(
     circulars.map((circular) => {
       const packages: string[] = [];
       for (const id of circular) {
-        const packageName = getPackageNameFromPath(context, id, cache) || id;
+        const packageName = resolvePackage(id) || id;
         if (packages[packages.length - 1] !== packageName) {
           packages.push(packageName);
         }
       }
       return packages;
     }),
+  );
+}
+
+export function filterCircularDependencies(
+  tree: DependencyTree,
+  skipDynamicImports: boolean,
+  skipImports: readonly SkippedImport[],
+): DependencyTree {
+  const skippedImports = createSkippedImportsRegExp(skipImports);
+  return Object.fromEntries(
+    Object.entries(tree).map(([id, dependencies]) => [
+      id,
+      dependencies?.filter(
+        (dep) =>
+          (!skipDynamicImports || dep.kind !== DependencyKind.DynamicImport) &&
+          !skippedImports.test(`${dep.issuer}:${dep.id}`),
+      ) ?? null,
+    ]),
   );
 }
 
@@ -393,11 +468,13 @@ export function parseWarnings(
   const builtin = new Set<string>();
   for (const key in tree) {
     const deps = tree[key];
-    if (!builtin.has(key) && allBuiltins.has(key)) {
+    if (!builtin.has(key) && isBuiltin(key)) {
       builtin.add(key);
     }
     if (!deps) {
-      if (fullOptions.ignoreSkipWarnings.some((regexp) => regexp.test(key))) {
+      if (
+        fullOptions.ignoreSkipWarnings.some((regexp) => testRegExp(regexp, key))
+      ) {
         continue;
       }
       const parents = dependents[key] || [];
@@ -413,7 +490,7 @@ export function parseWarnings(
         if (
           !dep.id &&
           !fullOptions.ignoreMissWarnings.some((regexp) =>
-            regexp.test(dep.request),
+            testRegExp(regexp, dep.request),
           )
         ) {
           warnings.push(
@@ -445,12 +522,12 @@ export function prettyTree(
 
   function visit(item: string, prefix: string, hasMore: boolean) {
     const isNew = idMap[item] === void 0;
-    const iid = (idMap[item] = idMap[item] || id++);
+    const iid = (idMap[item] ??= id++);
     let line = chalk.gray(
       prefix + '- ' + iid.toString().padStart(digits, '0') + ') ',
     );
     const deps = tree[item];
-    if (allBuiltins.has(item)) {
+    if (isBuiltin(item)) {
       lines.push(line + chalk.blue(item));
       return;
     } else if (!isNew) {

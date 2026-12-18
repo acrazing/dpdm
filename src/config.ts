@@ -4,8 +4,10 @@
  */
 
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'module';
+import { readFile, realpath } from 'node:fs/promises';
+import { createRequire, register } from 'node:module';
+import * as nodeModule from 'node:module';
+import { MessageChannel } from 'node:worker_threads';
 import path from 'path';
 import { ScriptTarget } from 'typescript/ast';
 import { API, ModuleKind } from 'typescript/async';
@@ -23,6 +25,109 @@ const configNames = [
   'dpdm.config.json',
 ];
 
+// Serve compiled configs at their original URLs so Node retains native ESM
+// resolution, import.meta and top-level await without writing temporary files.
+const esmConfigHook = `
+const sources = new Map();
+
+export function initialize({ port }) {
+  port.on('message', ({ id, url, source }) => {
+    if (source === undefined) sources.delete(url);
+    else sources.set(url, source);
+    port.postMessage(id);
+  });
+  port.unref();
+}
+
+export async function load(url, context, nextLoad) {
+  const source = sources.get(url);
+  if (source !== undefined) {
+    return { format: 'module', source, shortCircuit: true };
+  }
+  return nextLoad(url, context);
+}
+`;
+
+let esmConfigLoader:
+  { setSource: (url: string, source?: string) => Promise<void> } | undefined;
+
+function getEsmConfigLoader() {
+  if (esmConfigLoader) {
+    return esmConfigLoader;
+  }
+  if (typeof nodeModule.registerHooks === 'function') {
+    const sources = new Map<string, string>();
+    nodeModule.registerHooks({
+      load(url, context, nextLoad) {
+        const source = sources.get(url);
+        return source === undefined
+          ? nextLoad(url, context)
+          : { format: 'module', source, shortCircuit: true };
+      },
+    });
+    esmConfigLoader = {
+      async setSource(url, source) {
+        if (source === undefined) sources.delete(url);
+        else sources.set(url, source);
+      },
+    };
+    return esmConfigLoader;
+  }
+  const { port1, port2 } = new MessageChannel();
+  const pending = new Map<number, () => void>();
+  let nextId = 0;
+  port1.on('message', (id: number) => {
+    pending.get(id)?.();
+    pending.delete(id);
+    if (pending.size === 0) {
+      port1.unref();
+    }
+  });
+  port1.unref();
+  try {
+    register(`data:text/javascript,${encodeURIComponent(esmConfigHook)}`, {
+      data: { port: port2 },
+      transferList: [port2],
+    });
+  } catch (error) {
+    port1.close();
+    port2.close();
+    throw error;
+  }
+  esmConfigLoader = {
+    setSource(url, source) {
+      return new Promise<void>((resolve) => {
+        const id = ++nextId;
+        pending.set(id, resolve);
+        port1.ref();
+        port1.postMessage({ id, url, source });
+      });
+    },
+  };
+  return esmConfigLoader;
+}
+
+async function isEsmConfig(filename: string): Promise<boolean> {
+  if (filename.endsWith('.mts')) {
+    return true;
+  }
+  if (filename.endsWith('.cts')) {
+    return false;
+  }
+  let dir = path.dirname(filename);
+  while (true) {
+    const pkg = path.join(dir, 'package.json');
+    if (existsSync(pkg)) {
+      return (await readJson(pkg)).type === 'module';
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      return false;
+    }
+    dir = parent;
+  }
+}
+
 function unwrapConfig(value: unknown): Config {
   const config =
     value &&
@@ -39,21 +144,32 @@ function unwrapConfig(value: unknown): Config {
 }
 
 async function loadTsConfigFile(filename: string): Promise<Config> {
+  const canonicalFilename = await realpath(filename);
+  const esm = await isEsmConfig(canonicalFilename);
   const source = await readFile(filename, 'utf8');
   const api = new API();
   let output: string;
   try {
     const { outputText } = await api.transpileModule(source, {
       compilerOptions: {
-        module: ModuleKind.CommonJS,
-        target: ScriptTarget.ES2020,
+        module: esm ? ModuleKind.ESNext : ModuleKind.CommonJS,
+        target: ScriptTarget.ES2023,
       },
-      // The configuration runs in a CommonJS wrapper, including .mts inputs.
-      fileName: filename.replace(/\.mts$/, '.ts'),
+      fileName: filename,
     });
     output = outputText;
   } finally {
     await api.close();
+  }
+  if (esm) {
+    const url = pathToFileURL(canonicalFilename).href;
+    const loader = getEsmConfigLoader();
+    await loader.setSource(url, output);
+    try {
+      return unwrapConfig(await import(url));
+    } finally {
+      await loader.setSource(url);
+    }
   }
   const require = createRequire(filename);
   const dirname = path.dirname(filename);

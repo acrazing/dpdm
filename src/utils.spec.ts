@@ -8,8 +8,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'path';
 import {
   getPackageName,
+  groupDependencyTreeByPackage,
+  normalizeOptions,
   parseCircular,
   parseWarnings,
+  prettyTree,
+  shortenTree,
   simpleResolver,
 } from './utils.js';
 import type { Dependency } from './types.js';
@@ -17,6 +21,79 @@ import { DependencyKind } from './consts.js';
 import { writeJson } from './json.js';
 
 describe('util', () => {
+  it('preserves built-in module IDs when shortening a graph from another context', () => {
+    const context = join(import.meta.dirname, '../fixtures/config');
+    const issuer = join(context, 'src/index.ts');
+    const tree = {
+      [issuer]: [
+        {
+          issuer,
+          request: 'node:fs',
+          kind: DependencyKind.StaticImport,
+          id: 'node:fs',
+        },
+      ],
+      'node:fs': [],
+    };
+    const shortened = shortenTree(context, tree);
+    expect(shortened['src/index.ts']?.[0].id).toBe('node:fs');
+    expect(shortened['node:fs']).toEqual([]);
+    expect(parseWarnings(shortened)).toEqual(['node "node:fs"']);
+  });
+
+  it('normalizes options without mutating caller-owned arrays', () => {
+    const extensions = ['.ts'];
+    const js = ['.ts'];
+    Object.freeze(extensions);
+    const options = normalizeOptions({ extensions, js });
+    expect(options.extensions).toEqual(['', '.ts']);
+    expect(extensions).toEqual(['.ts']);
+    options.js.push('.js');
+    expect(js).toEqual(['.ts']);
+  });
+
+  it('keeps the root node number when a tree points back to its root', () => {
+    const tree = {
+      a: [
+        {
+          issuer: 'a',
+          request: 'b',
+          kind: DependencyKind.StaticImport,
+          id: 'b',
+        },
+      ],
+      b: [
+        {
+          issuer: 'b',
+          request: 'a',
+          kind: DependencyKind.StaticImport,
+          id: 'a',
+        },
+      ],
+    };
+    const output = prettyTree(tree, ['a']);
+    expect(output.match(/0\).*a/g)).toHaveLength(2);
+    expect(output).not.toContain('2)');
+  });
+
+  it('retains static package edges when a dynamic import was encountered first', () => {
+    const context = join(import.meta.dirname, '../fixtures/parser/monorepo');
+    const a = 'packages/cycle-a/src/index.ts';
+    const b = 'packages/cycle-b/src/index.ts';
+    const tree = {
+      [a]: [
+        { issuer: a, request: b, kind: DependencyKind.DynamicImport, id: b },
+        { issuer: a, request: b, kind: DependencyKind.StaticImport, id: b },
+      ],
+      [b]: [
+        { issuer: b, request: a, kind: DependencyKind.StaticImport, id: a },
+      ],
+    };
+    expect(
+      parseCircular(groupDependencyTreeByPackage(tree, context), true),
+    ).toEqual([['@repo/cycle-a', '@repo/cycle-b']]);
+  });
+
   it('should resolve correctly', async () => {
     const ext = ['', '.js', '.jsx', '.ts', '.tsx', '.json'];
     const local = await simpleResolver(import.meta.dirname, './bin/dpdm', ext);
@@ -333,6 +410,33 @@ describe('util', () => {
   });
 
   describe('When parsing warnings', () => {
+    it('applies stateful ignore patterns consistently without changing their state', () => {
+      const pattern = /missing/g;
+      pattern.lastIndex = 2;
+      const tree = Object.fromEntries(
+        ['a.ts', 'b.ts'].map((issuer) => [
+          issuer,
+          [
+            {
+              issuer,
+              request: 'missing',
+              kind: DependencyKind.StaticImport,
+              id: null,
+            },
+          ],
+        ]),
+      );
+      expect(
+        parseWarnings(tree, undefined, { ignoreMissWarnings: [pattern] }),
+      ).toEqual([]);
+      expect(pattern.lastIndex).toBe(2);
+      expect(
+        parseWarnings(tree, undefined, {
+          ignoreMissWarnings: [Object.freeze(/missing/)],
+        }),
+      ).toEqual([]);
+    });
+
     it('Should ignore miss warnings matching import request patterns', () => {
       const tree = {
         'src/index.ts': [
