@@ -73,6 +73,175 @@ describe('parser', () => {
     },
   );
 
+  for (const [syntax, statements] of [
+    [
+      'generic arrow functions',
+      [
+        'export const identity = <T>(value: T) => value;',
+        'Object.assign(window as any, { rename: A, B });',
+      ],
+    ],
+    [
+      'angle-bracket assertions',
+      ['Object.assign(<any>window, { rename: A, B });'],
+    ],
+  ] as const) {
+    it.each([
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ])(
+      `keeps dependencies and cycles around ${syntax} with transform=%s, enableComments=%s`,
+      async (transform, enableComments) => {
+        await withProject(
+          {
+            'src/a.ts': [
+              "import { b } from './b';",
+              "import * as A from './namespace-a';",
+              "import * as B from './namespace-b';",
+              "import { Shape } from './types';",
+              ...statements,
+              'export const a: () => Shape = () => b();',
+              "const required = require('./required');",
+              "const lazy = import('./dynamic');",
+              '// @dpdm-ignore',
+              "const ignored = require('./ignored');",
+            ].join('\n'),
+            'src/b.ts': "import { a } from './a'; export const b = () => a();",
+            'src/namespace-a.ts': 'export const example = 1;',
+            'src/namespace-b.ts': 'export const example = 2;',
+            'src/types.ts': 'export type Shape = number;',
+            'src/required.ts': 'export const required = 1;',
+            'src/dynamic.ts': 'export const dynamic = 1;',
+            'src/ignored.ts': 'export const ignored = 1;',
+          },
+          async (cwd) => {
+            const tree = await parseDependencyTree('src/a.ts', {
+              cwd,
+              transform,
+              enableComments,
+            });
+            expect(
+              tree['src/a.ts']?.map(({ request, kind }) => [request, kind]),
+            ).toEqual([
+              ['./b', DependencyKind.StaticImport],
+              ['./namespace-a', DependencyKind.StaticImport],
+              ['./namespace-b', DependencyKind.StaticImport],
+              ...(transform ? [] : [['./types', DependencyKind.StaticImport]]),
+              ['./required', DependencyKind.CommonJS],
+              ['./dynamic', DependencyKind.DynamicImport],
+              ...(enableComments
+                ? []
+                : [['./ignored', DependencyKind.CommonJS]]),
+            ]);
+            expect(parseCircular(tree)).toEqual([['src/a.ts', 'src/b.ts']]);
+          },
+        );
+      },
+    );
+  }
+
+  it.each(['tsx', 'jsx'])(
+    'keeps JSX component imports and following dependencies in .%s files',
+    async (extension) => {
+      await withProject(
+        {
+          [`src/entry.${extension}`]: [
+            "import { View } from './component';",
+            'export const view = <View />;',
+            "const following = require('./following');",
+          ].join('\n'),
+          'src/component.js': 'export const View = () => null;',
+          'src/following.js': 'export const following = 1;',
+        },
+        async (cwd) => {
+          for (const transform of extension === 'tsx'
+            ? [false, true]
+            : [false]) {
+            for (const enableComments of [false, true]) {
+              const entry = `src/entry.${extension}`;
+              const tree = await parseDependencyTree(entry, {
+                cwd,
+                transform,
+                enableComments,
+              });
+              expect(tree[entry]).toMatchObject([
+                { kind: DependencyKind.StaticImport, id: 'src/component.js' },
+                { kind: DependencyKind.CommonJS, id: 'src/following.js' },
+              ]);
+            }
+          }
+        },
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'preserves dependency kinds and dynamic-import filtering in transformed .cts with enableComments=%s',
+    async (enableComments) => {
+      await withProject(
+        {
+          'src/entry.cts': [
+            "import { value } from './runtime.cjs';",
+            'export { value };',
+            "export const lazy = import('./lazy.mjs');",
+          ].join('\n'),
+          'src/runtime.cjs': 'exports.value = 1;',
+          'src/lazy.mjs': 'export const lazy = 1;',
+        },
+        async (cwd) => {
+          const options = { cwd, transform: true, enableComments };
+          const tree = await parseDependencyTree('src/entry.cts', options);
+          expect(tree['src/entry.cts']).toMatchObject([
+            { kind: DependencyKind.StaticImport, id: 'src/runtime.cjs' },
+            { kind: DependencyKind.DynamicImport, id: 'src/lazy.mjs' },
+          ]);
+          const skipped = await parseDependencyTree('src/entry.cts', {
+            ...options,
+            skipDynamicImports: true,
+          });
+          expect(skipped['src/entry.cts']).toMatchObject([
+            { kind: DependencyKind.StaticImport, id: 'src/runtime.cjs' },
+          ]);
+        },
+      );
+    },
+  );
+
+  it.each(['d.ts', 'd.mts', 'd.cts'])(
+    'removes type dependencies from .%s declarations without trying to emit declaration files',
+    async (extension) => {
+      await withProject(
+        {
+          [`src/entry.${extension}`]: [
+            "import { Shape } from './shape';",
+            'export declare const value: Shape;',
+          ].join('\n'),
+          'src/shape.d.ts': 'export interface Shape { value: number }',
+        },
+        async (cwd) => {
+          const entry = `src/entry.${extension}`;
+          for (const enableComments of [false, true]) {
+            const original = await parseDependencyTree(entry, {
+              cwd,
+              enableComments,
+            });
+            expect(original[entry]?.map(({ request }) => request)).toEqual([
+              './shape',
+            ]);
+            const transformed = await parseDependencyTree(entry, {
+              cwd,
+              transform: true,
+              enableComments,
+            });
+            expect(transformed[entry]).toEqual([]);
+          }
+        },
+      );
+    },
+  );
+
   it('parses CommonJS files and keeps concrete glob entries distinct', async () => {
     await withProject(
       {

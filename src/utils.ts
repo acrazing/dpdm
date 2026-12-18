@@ -11,6 +11,7 @@ import { createRequire, isBuiltin } from 'node:module';
 import path from 'path';
 import { DependencyKind } from './consts.js';
 import { readJson, readJsonSync } from './json.js';
+import { resolveRuntimeModule } from './runtime-resolver.js';
 import {
   Dependency,
   DependencyTree,
@@ -144,12 +145,21 @@ export const simpleResolver: Resolver = async (
   context: string,
   request: string,
   extensions: string[],
+  mode = 'require',
 ) => {
   if (path.isAbsolute(request)) {
     return appendSuffix(request, extensions);
   }
   if (request.charAt(0) === '.') {
     return appendSuffix(path.join(context, request), extensions);
+  }
+  if (request.startsWith('#')) {
+    const target = await resolveRuntimeModule(request, context, mode);
+    return typeof target === 'string'
+      ? isBuiltin(target)
+        ? target
+        : appendSuffix(target, extensions)
+      : null;
   }
   // is package
   const nodePath = { paths: [context] };

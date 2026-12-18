@@ -28,7 +28,7 @@
   "scripts": {
     "build": "npm run clean && tsc -p tsconfig.build.json",
     "clean": "node -e \"require('node:fs').rmSync('lib', { recursive: true, force: true })\"",
-    "check:package": "node scripts/check-package.mjs",
+    "check:package": "node scripts/check-package.mjs && node --test scripts/runtime.test.mjs",
     "prepublishOnly": "npm run test -- --run && npm run typecheck && npm run build && npm run check:package",
     "start": "npm run clean && tsc -p tsconfig.build.json --watch",
     "test": "vitest",

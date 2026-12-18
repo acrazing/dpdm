@@ -5,10 +5,10 @@
 
 import { isBuiltin } from 'node:module';
 import { statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'path';
 import {
   type Node,
-  ScriptKind,
   ScriptTarget,
   type SourceFile,
   type StringLiteral,
@@ -206,6 +206,10 @@ function createTsConfigResolver(
   const nearestTsConfigCache = new Map<string, string | null>();
   const packageModeCache = new Map<string, ResolutionMode>();
   const resolutionCache = new Map<string, Promise<string | null>>();
+  const pathAliasResolvers = new WeakMap<
+    TsConfigProject,
+    Promise<ModuleResolver>
+  >();
   let defaultProject: Promise<TsConfigProject> | undefined;
 
   async function getProject(context: string): Promise<TsConfigProject> {
@@ -316,6 +320,71 @@ function createTsConfigResolver(
       return simpleResolver(context, request, extensions);
     }
     const project = await getProject(context);
+    if (request.startsWith('#')) {
+      // Explicit tsconfig paths take precedence over package imports. Resolve
+      // them separately so a failed alias cannot select a different map target.
+      const matchesPathAlias = Object.keys(project.options.paths ?? {}).some(
+        (key) => {
+          const star = key.indexOf('*');
+          return star === -1
+            ? key === request
+            : request.length >= key.length - 1 &&
+                request.startsWith(key.slice(0, star)) &&
+                request.endsWith(key.slice(star + 1));
+        },
+      );
+      if (matchesPathAlias) {
+        let pathAliases = pathAliasResolvers.get(project);
+        if (!pathAliases) {
+          pathAliases = api
+            .createModuleResolver({
+              ...project.options,
+              resolvePackageJsonImports: false,
+            })
+            .then((resolver) => {
+              resolvers.add(resolver);
+              return resolver;
+            });
+          pathAliasResolvers.set(project, pathAliases);
+        }
+        const { resolvedModule } = await (
+          await pathAliases
+        ).resolveModuleName(
+          request,
+          context,
+          mode === 'import' ? ModuleKind.ESNext : ModuleKind.CommonJS,
+        );
+        if (
+          resolvedModule &&
+          !/\.d\.(ts|mts|cts)$/.test(resolvedModule.resolvedFileName)
+        ) {
+          return resolvedModule.resolvedFileName;
+        }
+      }
+      const selected = await resolveRuntimeModule(
+        request,
+        context,
+        mode ?? 'require',
+        project.options.customConditions,
+      );
+      if (!selected || isBuiltin(selected)) {
+        return selected ?? null;
+      }
+      // Node chooses conditions, arrays and patterns. TypeScript may substitute
+      // .ts for the selected .js target, but must not choose another map entry.
+      const { resolvedModule } = await project.resolver.resolveModuleName(
+        selected,
+        context,
+        mode === 'import' ? ModuleKind.ESNext : ModuleKind.CommonJS,
+      );
+      if (
+        resolvedModule &&
+        !/\.d\.(ts|mts|cts)$/.test(resolvedModule.resolvedFileName)
+      ) {
+        return resolvedModule.resolvedFileName;
+      }
+      return simpleResolver(context, selected, extensions, mode);
+    }
     const { resolvedModule } = await project.resolver.resolveModuleName(
       request,
       context,
@@ -326,9 +395,7 @@ function createTsConfigResolver(
     if (filename && !declaration) {
       return filename;
     }
-    const usePackageMaps = request.startsWith('#')
-      ? project.options.resolvePackageJsonImports !== false
-      : project.options.resolvePackageJsonExports !== false;
+    const usePackageMaps = project.options.resolvePackageJsonExports !== false;
     if (
       usePackageMaps &&
       (declaration ||
@@ -435,6 +502,12 @@ const transformCompilerOptions: RawCompilerOptions = {
   verbatimModuleSyntax: false,
 };
 
+function transformFileName(filename: string): string {
+  // A placeholder avoids declaration-file emit errors and CommonJS lowering
+  // for .cts files while retaining TypeScript's TS versus TSX parsing rules.
+  return path.extname(filename) === '.tsx' ? 'module.tsx' : 'module.ts';
+}
+
 function collectDependencyRequests(
   source: SourceFile,
   skipDynamicImports: boolean,
@@ -536,8 +609,7 @@ async function filterEmittedRequests(
   api: API,
 ): Promise<DependencyRequest[]> {
   const { sourceMapText } = await api.transpileModule(source.text, {
-    // The dependency parser accepts JSX in both .ts and .tsx files.
-    fileName: 'module.tsx',
+    fileName: transformFileName(source.fileName),
     compilerOptions: {
       ...transformCompilerOptions,
       sourceMap: true,
@@ -583,21 +655,20 @@ async function readDependencyRequests(
     ['.ts', '.tsx', '.mts', '.cts'].includes(path.extname(id));
   let parsed: Awaited<ReturnType<API['createSourceFile']>>;
   if (transform && !options.enableComments) {
-    const { outputText } = await api.transpileModuleFromFile(id, {
-      fileName: 'module.tsx',
-      compilerOptions: {
-        ...transformCompilerOptions,
-        sourceMap: false,
-        removeComments: true,
+    const { outputText } = await api.transpileModule(
+      await readFile(id, 'utf8'),
+      {
+        fileName: transformFileName(id),
+        compilerOptions: {
+          ...transformCompilerOptions,
+          sourceMap: false,
+          removeComments: true,
+        },
       },
-    });
-    parsed = await api.createSourceFile(id, outputText, {
-      scriptKind: ScriptKind.TSX,
-    });
+    );
+    parsed = await api.createSourceFile(id, outputText);
   } else {
-    parsed = await api.createSourceFileFromFile(id, {
-      scriptKind: ScriptKind.TSX,
-    });
+    parsed = await api.createSourceFileFromFile(id);
   }
   try {
     const { sourceFile } = parsed;
