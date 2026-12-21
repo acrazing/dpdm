@@ -5,7 +5,7 @@
     <img src="https://img.shields.io/npm/dm/dpdm" alt="downloads">
     <img src="https://img.shields.io/github/stars/acrazing/dpdm" alt="stars">
     <img src="https://img.shields.io/librariesio/github/acrazing/dpdm" alt="dependencies">
-    <img src="https://img.shields.io/github/license/acrazing/dpdm" alt="license">
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"></a>
 </h1>
 
 <p align="center">A robust static dependency analyzer for your <code>JavaScript</code> and <code>TypeScript</code> projects.</p>
