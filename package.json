@@ -41,7 +41,7 @@
     "type": "git",
     "url": "git@github.com:acrazing/dpdm.git"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22.12.0"
   },
